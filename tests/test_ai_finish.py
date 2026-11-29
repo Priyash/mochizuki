@@ -680,6 +680,36 @@ def test_a_race_colab_won_is_over_even_when_its_report_cannot_be_uploaded(tmp_pa
 
 
 @needs_ffmpeg
+def test_a_race_ends_when_kaggle_is_overdue_even_if_its_status_turns_unknown(tmp_path):
+    """Kaggle started the test, then could not be asked any more (a rotated token answers 401: "unknown"). The
+    race ends once Kaggle's run is overdue, whatever Kaggle says, instead of holding Colab for ever."""
+    from engine.providers.kaggle import KaggleError
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, kaggle_starts_at=45 * 60)
+    real = kaggle.status
+    kaggle.status = lambda ref: "unknown" if kaggle.state == "running" else real(ref)
+
+    def no_output(ref, dest):
+        raise KaggleError("401 - Unauthorized")
+    kaggle.output = no_output
+    state, tt, outcomes = st, t, []
+    for job in range(4):                                  # each GitHub job carries the race on
+        outcome, s = ft.race(proj, kaggle, colab, rel, tt, state, clock.time() + 330 * 60, sleep=clock.sleep,
+                             now=clock.time)
+        outcomes.append(outcome)
+        if outcome != "continue":
+            break
+        clock.sleep(300)                                  # the next job, minutes later
+        state = ft.race_state(rel, tmp_path / f"look{job}")
+        tt = ft.load(proj, rel, t["test_id"], tmp_path / f"work{job}")
+    assert outcomes == ["continue", "done"], outcomes
+    assert s["backend"] == "kaggle" and "still said unknown long after" in s["error"], s
+    assert ft.race_state(rel, tmp_path / "end")["status"] == ft.DONE      # Colab is free for colab-run again
+    asks = [c for c in vm.calls if c[0] == "new"]
+    assert len(asks) == 2 * len(colab.gpus)               # at 0 and 30 min; never once Kaggle had started it
+
+
+@needs_ffmpeg
 def test_a_race_with_no_gpu_carries_on_in_the_next_job_and_gives_up_when_its_time_is_up(tmp_path):
     from engine.providers.kaggle import finish_test as ft
     proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, hours=4)

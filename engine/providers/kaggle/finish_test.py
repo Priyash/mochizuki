@@ -444,13 +444,18 @@ def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end
                 print(f"{(slot - state['started']) / 3600:5.1f} h  Kaggle: {st}", flush=True)
             state["kaggle"] = st
             ran = Status.RUNNING in seen
-            overdue = (st == Status.RUNNING and slot - float(state.setdefault("kaggle_running_since", slot))
-                       > (float(state["kaggle_minutes"]) + 60) * 60)
+            if st == Status.RUNNING:
+                state.setdefault("kaggle_running_since", slot)
+            # Once Kaggle has run the test, its time limit counts whatever Kaggle says now: a status that can't
+            # be read (a rotated token answers 401, "unknown") must not hold the race, and Colab, for ever.
+            overdue = ran and (slot - float(state.get("kaggle_running_since", slot))
+                               > (float(state["kaggle_minutes"]) + 60) * 60)
             if st == Status.RUNNING and not overdue:
                 state["winner"] = NAME
             elif overdue or st == Status.COMPLETE or (ran and st in (Status.ERROR, Status.CANCELLED)):
                 state["winner"] = NAME
-                return _race_over(p, t, release, state, _kaggle_results(kgc, t, overdue), NAME, now, sleep=sleep)
+                return _race_over(p, t, release, state, _kaggle_results(kgc, t, overdue, st), NAME, now,
+                                  sleep=sleep)
             elif st in (Status.ERROR, Status.CANCELLED):  # gone before it ever ran: Colab carries on alone
                 state["kaggle"] = f"out: {st} before it ran"
                 out_of_it = True
@@ -487,7 +492,7 @@ def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end
         sleep(max(0.0, nxt - now()))
 
 
-def _kaggle_results(kgc, t: dict, overdue: bool = False) -> dict:
+def _kaggle_results(kgc, t: dict, overdue: bool = False, status: str = Status.RUNNING) -> dict:
     """What the test's notebook kept. Kaggle's output is its latest finished version's: never another test's."""
     out = t["folder"] / "out"
     try:
@@ -498,7 +503,7 @@ def _kaggle_results(kgc, t: dict, overdue: bool = False) -> dict:
     if res.get("batch_id") not in (None, t["test_id"]):
         return {"error": f"Kaggle's output is another run's ({res.get('batch_id')}), not this test's"}
     if overdue:
-        res.setdefault("error", "Kaggle still said running long after the notebook's time limit; what it kept")
+        res.setdefault("error", f"Kaggle still said {status} long after the notebook's time limit; what it kept")
     return res
 
 
