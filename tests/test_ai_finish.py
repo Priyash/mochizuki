@@ -5,6 +5,7 @@ import importlib.util
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from test_pipeline import copy_project
@@ -644,6 +645,38 @@ def test_a_race_runs_on_colab_when_a_gpu_comes_free_first_and_leaves_kaggle_queu
     assert kaggle.state == "queued"                                                       # free: left in its queue
     assert json.loads((fr.dir / ft.RACE).read_text())["winner"] == "colab"
     assert f"{t['test_id']}-ai_finish-depth-side.mp4" in fr.names()
+
+
+@needs_ffmpeg
+def test_a_race_colab_won_is_over_even_when_its_report_cannot_be_uploaded(tmp_path):
+    """The state that ends the race is saved before the report (and saved again if GitHub refuses it once): a
+    report that fails halfway must never leave the race "racing", or colab-run would carry it on and Colab
+    would run the test a second time on the owner's units."""
+    pytest.importorskip("PIL")
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, grant=("L4",))
+    real, refused = rel._gh, []
+
+    def flaky(args):
+        if args[:2] == ["release", "upload"]:
+            name = Path(args[3]).name
+            ending = name == ft.RACE and json.loads(Path(args[3]).read_text())["status"] == ft.DONE
+            if name.endswith("-side.mp4") or (ending and ft.RACE not in refused):
+                refused.append(name)
+                return 1, "HTTP 502: Bad Gateway"
+        return real(args)
+    rel._gh = flaky
+    before = clock.time()
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep,
+                         now=clock.time)
+    assert outcome == "done" and s["backend"] == "colab" and s["gpu"] == "L4", s
+    assert ft.race_state(rel, tmp_path / "look")["status"] == ft.DONE         # colab-run takes Colab back
+    assert refused.count(ft.RACE) == 1 and clock.time() - before >= ft.FINAL_SAVE_WAIT_S   # saved on its 2nd try
+    sides = [n for n in refused if n.endswith("-side.mp4")]
+    assert sides and all(any(n in x for x in s["problems"]) for n in sides), s.get("problems")
+    assert f"{t['test_id']}-summary.json" in fr.names()                        # the rest still went up
+    assert f"{t['test_id']}-ai_finish-depth-middle.png" in fr.names()
+    assert not any(n.endswith("-side.mp4") for n in fr.names()) and vm.vms == {}
 
 
 @needs_ffmpeg

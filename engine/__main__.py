@@ -69,7 +69,7 @@ def finish_test(p: Project, args) -> int:
         kgc = providers.KaggleProvider() if args.backend == "kaggle" else None
         r = ft.collect(p, rel, Release(repo), args.collect, work, kgc)
         print(json.dumps(r, indent=1, default=str))
-        return 0 if r["jobs"] and all(j["ok"] for j in r["jobs"].values()) else 3
+        return 0 if r["jobs"] and all(j["ok"] for j in r["jobs"].values()) and not r.get("problems") else 3
     engines = [e.strip() for e in args.engine.split(",") if e.strip()]
     controls = [c.strip() for c in args.controls.split(",") if c.strip()]
     if not args.shot and not args.resume:
@@ -87,7 +87,7 @@ def finish_test(p: Project, args) -> int:
                batches=Release(repo), wait=args.wait, keep=args.keep)
     print("\n".join(kgc.log[-6:]))
     print(json.dumps(r, indent=1, default=str))
-    return 0 if r["jobs"] and all(j["ok"] for j in r["jobs"].values()) else 3
+    return 0 if r["jobs"] and all(j["ok"] for j in r["jobs"].values()) and not r.get("problems") else 3
 
 
 def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str], controls: list[str]) -> int:
@@ -118,7 +118,8 @@ def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str]
         return 4
     assert s is not None
     print(json.dumps(s, indent=1, default=str))
-    return 0 if outcome == "done" and s["jobs"] and all(j["ok"] for j in s["jobs"].values()) else 3
+    return 0 if outcome == "done" and s["jobs"] and all(j["ok"] for j in s["jobs"].values()) \
+        and not s.get("problems") else 3
 
 
 def main(argv=None) -> int:
