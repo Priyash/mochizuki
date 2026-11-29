@@ -374,6 +374,60 @@ def take_one(rel: Release, work: Path, cli: ColabCLI, cfg: dict, packages: list[
     return batch_id
 
 
+def run_inputs(cli: ColabCLI, cfg: dict, data: Path, batch_id: str, work: Path, packages: list[str],
+               minutes: float) -> tuple[dict | None, str]:
+    """One round of GPU requests (each of colab.gpus once) for a finish test's own inputs, outside the batches
+    release: the test's worker and manifest in `data`, its run capped at `minutes`. (None, why) if no GPU was
+    granted or the balance is too small for the run; else (the worker's results with gpu, vm_seconds and
+    units_used, ""), whatever happened on the VM. The same guards as a batch: the minimum balance, enough
+    units for the whole cap at the dearest GPU's rate, and the VM always stopped."""
+    bal = cli.balance()
+    if bal is None:
+        return None, "could not read the Colab balance"
+    rate = max(float(cfg["units_per_hour"].get(g, 6.0)) for g in cfg["gpus"])
+    setup = float(cfg["setup_minutes"]) * 60
+    if bal < float(cfg["min_balance_units"]) or (bal - 1.0) / rate * 3600 - setup - 600 < minutes * 60:
+        return None, f"balance {bal:.1f} units does not cover {minutes:.0f} min at {rate} units/h"
+    d = work / batch_id
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.copytree(data, d / "in")
+    m = d / "in" / "manifest.json"
+    manifest = json.loads(m.read_text(encoding="utf-8"))
+    manifest["deadline_seconds"] = minutes * 60 - 600                  # Colab's own cap, not Kaggle's
+    m.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+    full = d / "full.tar.gz"
+    with tarfile.open(full, "w:gz") as t:
+        for f in sorted((d / "in").iterdir()):
+            t.add(f, arcname=f.name)
+    run_cfg = {**cfg, "batch_hours": minutes / 60}
+    out_tgz = d / "out.tar.gz"
+    r = run_remote(cli, run_cfg, f"{SESSION_PREFIX}{batch_id[-11:]}", full, batch_id, out_tgz, packages, gpu_wait=0)
+    if r.get("gpu") is None:
+        if r.get("late_vms"):
+            return None, f"{r['error']}: a GPU came up late, ran until stopped and may have billed"
+        return None, r["error"]
+    after = cli.balance()
+    usage = {"vm_seconds": round(r.get("seconds", 0) + 120), "gpu": r.get("gpu"),
+             "units_used": round(bal - after, 2) if after is not None else None}
+    _log(f"{batch_id}: {usage['units_used']} units used on {usage['gpu']}, balance now {after}",
+         event="units.used", batch=batch_id, units=usage["units_used"], balance=after, gpu=usage["gpu"])
+    rj, _ = _read_results(out_tgz, d / "res") if (r["ok"] or r.get("partial")) else (None, None)
+    if rj is None:
+        rj = {"batch_id": batch_id, "jobs": {}, "error": f"colab: {r.get('error') or 'the worker wrote no results'}"}
+    elif not r["ok"]:
+        rj["runner_error"] = str(r.get("error"))[:1500]
+        rj["error"] = rj.get("error") or "colab: the run did not finish; the outputs it made were kept"
+    rj.update(usage)
+    if (d / "res").exists():                     # the clips the finish test lays beside the render
+        rj["_out"] = str(next((x.parent for x in (d / "res").rglob("results.json")), d / "res"))
+    return rj, ""
+
+
+def wait_cap_seconds(cfg: dict, minutes: float) -> float:
+    """How long a run capped at `minutes` may hold its VM, opening and fetching included."""
+    return _wait_cap({**cfg, "batch_hours": minutes / 60}) + 600
+
+
 def _read_results(out_tgz: Path, dest: Path) -> tuple[dict | None, Path | None]:
     """The worker's results.json and its folder from a downloaded archive; (None, None) if the
     archive is missing, broken, or holds no readable results."""

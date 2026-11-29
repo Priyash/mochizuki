@@ -462,3 +462,14 @@ def test_the_gpu_wait_fits_the_github_job_or_is_one_round(tmp_path, monkeypatch)
     four = {**cfg, "batch_hours": 4.0}                                       # a production batch: less time to ask
     assert cb.runner.gpu_wait_seconds(four, now=0) == 330 * 60 - cb.runner._wait_cap(four) - 300
     assert cb.runner.gpu_wait_seconds({**cfg, "batch_hours": 5.0}, now=0) == 0   # no time left to wait at all
+
+
+def test_a_finish_test_on_colab_with_too_few_units_for_its_cap_never_opens_a_vm(tmp_path):
+    proj, led, fr, prov = _setup(tmp_path)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "manifest.json").write_text(json.dumps({"batch_id": "ft-x", "jobs": [], "deadline_seconds": 1}))
+    cli = FakeColab(tmp_path / "vm", balance=4.0)
+    rj, why = cb.run_inputs(cli, cb.settings(proj), data, "ft-x", tmp_path / "w", [], 150)
+    assert rj is None and "does not cover 150 min" in why
+    assert not [c for c in cli.calls if c[0] == "new"]

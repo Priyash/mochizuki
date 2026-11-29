@@ -55,26 +55,67 @@ def finish_test(p: Project, args) -> int:
     if not repo:
         print("error: set GITHUB_REPOSITORY (owner/name): the test's files go to its release", file=sys.stderr)
         return 2
+    rel, work = Release(repo, tag=ft.RELEASE), Path(args.work)
+    if args.race_status:                         # for colab-run.yml: a race on holds Colab
+        st = ft.race_state(rel, work)
+        if st and st.get("status") == ft.RACING:
+            print(f"{st['test_id']} {st['shot']} {','.join(st.get('controls') or [])}")
+        return 0
+    if args.stop_race:
+        st = ft.stop_race(rel, work)
+        print(f"race {st['test_id']}: {st['status']}" if st else "no race")
+        return 0
     if args.collect:
-        r = ft.collect(p, Release(repo, tag=ft.RELEASE), Release(repo), args.collect, Path(args.work))
+        kgc = providers.KaggleProvider() if args.backend == "kaggle" else None
+        r = ft.collect(p, rel, Release(repo), args.collect, work, kgc)
         print(json.dumps(r, indent=1, default=str))
         return 0 if r["jobs"] and all(j["ok"] for j in r["jobs"].values()) else 3
-    if not args.shot:
-        print("error: give the shot (or --collect TEST_ID)", file=sys.stderr)
+    engines = [e.strip() for e in args.engine.split(",") if e.strip()]
+    controls = [c.strip() for c in args.controls.split(",") if c.strip()]
+    if not args.shot and not args.resume:
+        print("error: give the shot (or --collect / --resume TEST_ID)", file=sys.stderr)
         return 2
-    if args.chosen_refs and p.refs_missing():
+    if args.shot and args.chosen_refs and p.refs_missing():
         p.store = ReleaseStore(repo)
         done, _, lost = ci.copy_chosen_refs(p, steps.open_ledger(p))
         print(f"stills chosen in the ledger, for this test only: {', '.join(done) or 'none'}"
               + (f"; could not fetch {', '.join(lost)}" if lost else ""), flush=True)
     kgc = providers.KaggleProvider()
-    r = ft.run(p, kgc, Release(repo, tag=ft.RELEASE), args.shot,
-               [e.strip() for e in args.engine.split(",") if e.strip()],
-               [c.strip() for c in args.controls.split(",") if c.strip()], Path(args.work), args.minutes,
-               backend=args.backend, batches=Release(repo), wait=args.wait, keep=args.keep)
+    if args.backend == ft.BOTH or args.resume:
+        return race(p, args, ft, kgc, rel, work, engines, controls)
+    r = ft.run(p, kgc, rel, args.shot, engines, controls, work, args.minutes, backend=args.backend or "kaggle",
+               batches=Release(repo), wait=args.wait, keep=args.keep)
     print("\n".join(kgc.log[-6:]))
     print(json.dumps(r, indent=1, default=str))
     return 0 if r["jobs"] and all(j["ok"] for j in r["jobs"].values()) else 3
+
+
+def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str], controls: list[str]) -> int:
+    """`finish-test --backend both`: the test raced on Kaggle and Colab (the owner's units: only with the
+    owner's yes), or `--resume TEST_ID`: carried on in a new job. Exit 4: no GPU yet, the next job carries on."""
+    from .log import set_file  # noqa: PLC0415
+    from .providers import colab as cb  # noqa: PLC0415
+    set_file(os.environ.get("MOCHI_LOG_FILE") or "colab-logs/colab.jsonl")
+    job_end = float(os.environ.get("RACE_JOB_DEADLINE") or time.time() + 330 * 60)
+    if args.resume:
+        st = ft.race_state(rel, work)
+        if not st or st.get("test_id") != args.resume:
+            print(f"error: no race of {args.resume} on the release {ft.RELEASE}", file=sys.stderr)
+            return 2
+        t = ft.load(p, rel, args.resume, work)
+    else:
+        t, st = ft.start_race(p, kgc, rel, args.shot, engines, controls, work, args.minutes, args.every,
+                              args.race_hours, args.colab_minutes)
+    colab = ft.ColabSide(cb.ColabCLI(), cb.settings(p), list(WORKER_PACKAGES), float(st["colab_minutes"]), work)
+    outcome, s = ft.race(p, kgc, colab, rel, t, st, job_end)
+    print("\n".join(kgc.log[-4:]))
+    if outcome == "continue":
+        (work / "race-continue.txt").write_text(t["test_id"])
+        print(f"{t['test_id']}: no GPU yet; the race carries on in the next job", flush=True)
+        return 4
+    assert s is not None
+    print(json.dumps(s, indent=1, default=str))
+    return 0 if outcome == "done" and s["jobs"] and all(j["ok"] for j in s["jobs"].values()) else 3
 
 
 def main(argv=None) -> int:
@@ -119,14 +160,23 @@ def main(argv=None) -> int:
     a.add_argument("--engine", default=steps.FINISH,
                    help="finish engines, comma-separated: ai_finish, a variant such as ai_finish_720, or both")
     a.add_argument("--controls", default="depth,lines", help="the guides to finish from, one job each")
-    a.add_argument("--backend", default="kaggle", choices=["kaggle", "colab"],
-                   help="colab spends the owner's units: only with the owner's yes")
+    a.add_argument("--backend", default=None, choices=["kaggle", "colab", "both"],
+                   help="kaggle (the default), colab or both, a race: the first to give a GPU runs the test. "
+                        "colab and both spend the owner's units: only with the owner's yes. With --collect: "
+                        "kaggle collects the test's notebook output, else a kept Colab test's")
     a.add_argument("--minutes", type=int, default=120, help="the notebook's time limit")
     a.add_argument("--work", default="finish-test")
     a.add_argument("--keep", action="store_true",
                    help="colab: the batch stays posted until a runner gets a GPU for it; collect it later")
     a.add_argument("--wait", type=float, default=None, help="colab with --keep: minutes to wait for the results")
-    a.add_argument("--collect", metavar="TEST_ID", help="collect a kept Colab test whose results came back later")
+    a.add_argument("--collect", metavar="TEST_ID", help="collect a test whose results came back later")
+    a.add_argument("--every", type=float, default=30, help="both: minutes between tries (a round of Colab "
+                                                           "GPU requests, a look at Kaggle)")
+    a.add_argument("--race-hours", type=float, default=72, help="both: give up after this long without a GPU")
+    a.add_argument("--colab-minutes", type=int, default=150, help="both: the Colab run's time limit")
+    a.add_argument("--resume", metavar="TEST_ID", help="both: carry on the race of this test in a new job")
+    a.add_argument("--race-status", action="store_true", help="print the test, shot and guides of a race on")
+    a.add_argument("--stop-race", action="store_true", help="stop the race on (--resume starts it again)")
     a.add_argument("--chosen-refs", action="store_true",
                    help="if style_bible/refs lacks the stills, take the candidates chosen in the ledger "
                         "(a test checkout only: nothing is committed or approved)")

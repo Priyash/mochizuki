@@ -45,6 +45,16 @@ jobs:
           mode="${{ inputs.mode || 'run' }}"
           if [ "$HAS_CREDS" != "true" ]; then echo "Colab is not set up yet (secret COLAB_ADC_JSON); see docs/colab.md"; exit 0; fi
           if [ "$mode" = "run" ]; then
+            # A finish race (finish-test.yml, backend both) holds Colab until it ends. Its jobs share this
+            # concurrency group, so none runs now: if its next job was lost, start it again, and leave Colab alone.
+            race="$(python -m engine finish-test --race-status --work race-check 2>/dev/null || true)"
+            if [ -n "$race" ]; then
+              set -- $race
+              echo "the finish race of $1 holds Colab: it carries on in its own job (finish-test.yml), not here"
+              gh api -X POST "repos/${{ github.repository }}/actions/workflows/finish-test.yml/dispatches" -f ref=main \
+                -f "inputs[backend]=both" -f "inputs[resume]=$1" -f "inputs[shot]=$2" -f "inputs[controls]=$3" || true
+              exit 0
+            fi
             n=$(gh api "repos/${{ github.repository }}/releases/tags/batches" --jq '[.assets[].name | select(startswith("colab-") and endswith(".tar.gz") and (endswith(".results.tar.gz") | not))] | length' 2>/dev/null || echo 0)
             if [ "${n:-0}" = "0" ]; then echo "no Colab batch is waiting"; exit 0; fi
           fi
