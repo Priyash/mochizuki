@@ -545,3 +545,154 @@ def test_a_kept_colab_test_waits_for_a_gpu_and_is_collected_when_it_comes(tmp_pa
     done = ft.collect(proj, rel, batches, test, tmp_path / "later")
     assert done["jobs"]["ai_finish/depth"]["ok"] and done["statuses"] == ["collected"]
     assert f"{test}-ai_finish-depth-middle.png" in fr.names() and fb.names() == []
+
+
+class _Clock:
+    """The race's time, moved on only by its own sleeps."""
+
+    def __init__(self):
+        self.t = 1_800_000_000.0
+
+    def time(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += max(0.0, s)
+
+
+class _KaggleQueue(_KaggleHere):
+    """Kaggle with a queue: the pushed notebook waits until `starts_at` seconds have passed on the clock, then
+    runs (the worker with stand-in engines); `gone`: the notebook was deleted before it ever ran."""
+
+    def __init__(self, release_dir, tmp, clock, starts_at=None, gone=False):
+        super().__init__(release_dir, tmp)
+        self.clock, self.starts_at, self.gone, self.state, self.t0 = clock, starts_at, gone, "none", clock.time()
+
+    def push(self, folder, accelerator, timeout_s):
+        self.folder = folder
+        self.pushed.append((json.loads((folder / "kernel-metadata.json").read_text()), accelerator, timeout_s))
+        self.state = "queued"
+
+    def status(self, ref):
+        if self.gone:
+            return "error"
+        if self.state == "running":                       # it ran while nobody looked
+            super().push(self.folder, *self.pushed[-1][1:])
+            self.pushed.pop()
+            self.state = "complete"
+        elif self.state == "queued" and self.starts_at is not None and self.clock.time() - self.t0 >= self.starts_at:
+            self.state = "running"
+        return self.state
+
+
+def _race(tmp_path, kaggle_starts_at=None, kaggle_gone=False, grant=(), hours=72.0):
+    from test_colab import FakeColab
+    from test_mac import FakeRelease
+
+    from engine.providers import colab as cb
+    from engine.providers.kaggle import finish_test as ft
+    from engine.providers.release import Release
+    proj = _rendered(tmp_path)
+    fr = FakeRelease(tmp_path / "finish-tests")
+    rel = Release("o/r", gh=fr.gh, tag=ft.RELEASE)
+    clock = _Clock()
+    kaggle = _KaggleQueue(fr.dir, tmp_path / "kaggle", clock, kaggle_starts_at, kaggle_gone)
+    vm = FakeColab(tmp_path / "vm", grant=grant)
+    colab = ft.ColabSide(vm, cb.settings(proj), [], 150, tmp_path / "work")
+    t, st = ft.start_race(proj, kaggle, rel, SHOT, ["ai_finish", "ai_finish_720"], ["depth"], tmp_path / "work",
+                          300, 30, hours, 150, now=clock.time)
+    return proj, fr, rel, clock, kaggle, vm, colab, t, st
+
+
+@needs_ffmpeg
+def test_a_race_runs_on_kaggle_when_its_queue_moves_first_and_then_never_asks_colab(tmp_path):
+    pytest.importorskip("PIL")
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, kaggle_starts_at=45 * 60)
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep,
+                         now=clock.time)
+    assert outcome == "done" and s["backend"] == "kaggle", s
+    assert set(s["jobs"]) == {"ai_finish/depth", "ai_finish_720/depth"} and all(j["ok"] for j in s["jobs"].values())
+    meta, accelerator, timeout = kaggle.pushed[0]
+    assert len(kaggle.pushed) == 1 and (accelerator, timeout) == ("NvidiaTeslaT4", 300 * 60)   # one fresh version
+    asks = [c for c in vm.calls if c[0] == "new"]
+    assert [c[c.index("--gpu") + 1] for c in asks] == ["A100", "L4", "A100", "L4"]   # at 0 and 30 min, not after
+    state = json.loads((fr.dir / ft.RACE).read_text())
+    assert (state["status"], state["winner"], state["colab_rounds"]) == ("done", "kaggle", 2)
+    assert f"{t['test_id']}-ai_finish_720-depth-middle.png" in fr.names()
+
+
+@needs_ffmpeg
+def test_a_race_runs_on_colab_when_a_gpu_comes_free_first_and_leaves_kaggle_queued(tmp_path):
+    pytest.importorskip("PIL")
+    from engine.providers.colab import SESSION_PREFIX
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path)
+
+    def sleep(s):                                         # an L4 comes free after an hour
+        clock.sleep(s)
+        if clock.time() - st["started"] >= 3600:
+            vm.grant = {"L4"}
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=sleep, now=clock.time)
+    assert outcome == "done" and s["backend"] == "colab" and s["gpu"] == "L4", s
+    assert all(j["ok"] for j in s["jobs"].values()) and s["race"]["colab_rounds"] == 3     # 0, 30 and 60 min
+    assert s["where"].startswith("a Colab VM the race opened") and vm.vms == {}           # the VM is stopped
+    manifest = json.loads((tmp_path / "vm" / f"{SESSION_PREFIX}{t['test_id'][-11:]}" / "in" / "manifest.json")
+                          .read_text())
+    assert manifest["deadline_seconds"] == 150 * 60 - 600                                 # Colab's own cap
+    assert kaggle.state == "queued"                                                       # free: left in its queue
+    assert json.loads((fr.dir / ft.RACE).read_text())["winner"] == "colab"
+    assert f"{t['test_id']}-ai_finish-depth-side.mp4" in fr.names()
+
+
+@needs_ffmpeg
+def test_a_race_with_no_gpu_carries_on_in_the_next_job_and_gives_up_when_its_time_is_up(tmp_path):
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, hours=4)
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep,
+                         now=clock.time)
+    assert (outcome, s) == ("continue", None)
+    saved = ft.race_state(rel, tmp_path / "look")
+    assert (saved["status"], saved["colab_rounds"]) == ("racing", 5)       # while a 150-min run still fit the job
+    assert clock.time() - st["started"] < 2.6 * 3600                        # ... then it hands over, at once
+    clock.sleep(300)                                                        # the next job, minutes later
+    t2 = ft.load(proj, rel, t["test_id"], tmp_path / "work2")
+    outcome, s = ft.race(proj, kaggle, colab, rel, t2, saved, clock.time() + 330 * 60, sleep=clock.sleep,
+                         now=clock.time)
+    assert outcome == "gave up" and "no GPU from Kaggle or Colab in 4 h" in s["error"], s
+    assert s["where"].startswith("nowhere")
+    assert s["race"]["jobs"] == 2 and not any(j["ok"] for j in s["jobs"].values())
+    assert ft.race_state(rel, tmp_path / "look")["status"] == "gave up"    # Colab is free for colab-run again
+    assert not [c for c in vm.calls if c[0] == "upload"]                    # no VM ever came up
+
+
+@needs_ffmpeg
+def test_kaggle_gone_before_it_ran_leaves_colab_racing_alone(tmp_path):
+    pytest.importorskip("PIL")
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, kaggle_gone=True, grant=("A100",))
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep,
+                         now=clock.time)
+    assert outcome == "done" and s["backend"] == "colab" and s["gpu"] == "A100", s
+    assert s["race"]["kaggle"] == "out: error before it ran"
+
+
+@needs_ffmpeg
+def test_a_race_holds_colab_until_it_ends_or_its_run_is_cancelled(tmp_path):
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path)
+    assert ft.race_state(rel, tmp_path / "a")["status"] == ft.RACING        # colab-run carries it on, never runs
+    assert ft.stop_race(rel, tmp_path / "b")["status"] == ft.STOPPED
+    assert ft.race_state(rel, tmp_path / "c")["status"] == ft.STOPPED       # not carried on any more
+    assert ft.stop_race(rel, tmp_path / "d")["status"] == ft.STOPPED        # twice is once
+
+
+def test_kaggle_output_from_another_run_is_never_taken_as_the_tests(tmp_path):
+    from engine.providers.kaggle import finish_test as ft
+
+    class Other:
+        def output(self, ref, dest):
+            dest.mkdir(parents=True)
+            (dest / "results.json").write_text(json.dumps({"batch_id": "ft-1-05-older", "jobs": {"k": {"ok": True}}}))
+    r = ft._kaggle_results(Other(), {"folder": tmp_path, "ref": "u/n", "test_id": "ft-1-05-new"})
+    assert "another run's (ft-1-05-older)" in r["error"] and not r.get("jobs")

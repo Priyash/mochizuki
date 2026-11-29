@@ -28,8 +28,8 @@ from .checks import gpu_probe, smoke, test_still
 from .cli import ColabCLI, _redact
 from .config import DEFAULTS, NAME, RUNNER_WORKFLOW, SESSION_PREFIX, settings
 from .provider import ColabProvider, from_env
-from .runner import JOB, run_remote, salvage, stop_gpu_vms, take_one
+from .runner import JOB, run_inputs, run_remote, salvage, stop_gpu_vms, take_one, wait_cap_seconds
 
 __all__ = ["DEFAULTS", "JOB", "NAME", "RUNNER_WORKFLOW", "SESSION_PREFIX", "ColabCLI", "ColabProvider", "Release",
-           "_redact", "from_env", "gpu_probe", "run_remote", "salvage", "settings", "smoke", "stop_gpu_vms",
-           "take_one", "test_still"]
+           "_redact", "from_env", "gpu_probe", "run_inputs", "run_remote", "salvage", "settings", "smoke",
+           "stop_gpu_vms", "take_one", "test_still", "wait_cap_seconds"]

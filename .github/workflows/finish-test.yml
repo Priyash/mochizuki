@@ -2,8 +2,12 @@
 #   render  the shot's voice, then the shot and its guide passes (depth, lines) with Blender on this runner
 #   finish  one finish per engine and guide, in one GPU session: on Kaggle (free; a notebook of its own),
 #           or on Colab (the owner's units: only with the owner's yes), where the inputs wait in the
-#           release batches for the scheduled Colab runner. Each finish comes back beside its guide and
-#           the 3D render, with a middle frame beside its stills, on the release finish-tests.
+#           release batches for the scheduled Colab runner, or both, a race (the owner's units too): a
+#           fresh version of the notebook waits in Kaggle's queue while this job asks Colab for a GPU every
+#           `every` minutes; the first to give one runs the test, and Colab is never asked once Kaggle has
+#           started it. A race outlives its job: the job starts the next one (resume) before its time is up.
+#           Each finish comes back beside its guide and the 3D render, with a middle frame beside its
+#           stills, on the release finish-tests.
 # Never touches the ledger or the state branch.
 name: finish-test
 on:
@@ -16,9 +20,9 @@ on:
         description: "Finish engines, comma-separated: ai_finish (Wan VACE 1.3B, 832x480), ai_finish_720 (14B, 1280x720)"
         default: "ai_finish"
       backend:
-        description: "kaggle (free) or colab (the owner's units: only with the owner's yes)"
+        description: "kaggle (free), colab, or both: a race, the first to give a GPU runs it (colab and both: the owner's units, only with the owner's yes)"
         type: choice
-        options: [kaggle, colab]
+        options: [kaggle, colab, both]
         default: kaggle
       controls:
         description: "Guides to finish from, one finish each"
@@ -27,7 +31,7 @@ on:
         description: "Render size of the shot and its guides"
         default: "1280x720"
       minutes:
-        description: "The GPU session's time limit, minutes"
+        description: "The GPU session's time limit, minutes (both: Kaggle's)"
         default: "180"
       keep:
         description: "colab: keep the batch posted until a runner gets a GPU for it (collect it later if need be)"
@@ -37,13 +41,28 @@ on:
         description: "colab with keep: minutes this run waits for the results"
         default: "300"
       collect:
-        description: "Only collect a kept Colab test whose results came back later: its test id (ft-...)"
+        description: "Only collect a test whose results came back later: its test id (ft-...); backend kaggle: its notebook's output"
+        default: ""
+      every:
+        description: "both: minutes between tries (a round of Colab GPU requests, a look at Kaggle's queue)"
+        default: "30"
+      race_hours:
+        description: "both: give up after this many hours without a GPU"
+        default: "72"
+      colab_minutes:
+        description: "both: the Colab run's time limit, minutes"
+        default: "150"
+      resume:
+        description: "both: carry on the race of this test id (the race sets it when its job's time is up)"
         default: ""
 concurrency:
-  group: finish-test-${{ inputs.backend }}   # one test at a time on each: Kaggle runs at most two GPU sessions
+  # one test at a time on each: Kaggle runs at most two GPU sessions. A race asks Colab for GPUs, so it never
+  # runs beside colab-run (the one Colab runner): a VM one of them opened would be stopped by the other.
+  group: ${{ inputs.backend == 'both' && 'colab-runner' || format('finish-test-{0}', inputs.backend) }}
   cancel-in-progress: false
 permissions:
   contents: write                 # the release finish-tests
+  actions: write                  # a race starts its next job
 env:
   FILM: ${{ vars.FILM }}          # the film (blank: the only one in films/)
   SHOT: ${{ inputs.shot }}
@@ -55,6 +74,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
+      - name: When this job must be done (a race hands over to its next job before then)
+        run: echo "RACE_JOB_DEADLINE=$(( $(date +%s) + 330 * 60 ))" >> "$GITHUB_ENV"   # timeout-minutes: 350
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
@@ -86,15 +107,18 @@ jobs:
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.depth.mp4
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.lines.mp4
           key: finish-test-render-${{ inputs.shot }}-${{ inputs.size }}-${{ env.GUIDES }}-${{ hashFiles('films/*/style_bible/*.json', 'films/*/shots.csv', 'films/*/config.json', 'engine/cgi/**', 'engine/audio/**') }}
+          # an older render of the same shot, size and guides is still the right picture beside a resumed or
+          # collected test's finishes (a new test with no exact match renders again)
+          restore-keys: finish-test-render-${{ inputs.shot }}-${{ inputs.size }}-${{ env.GUIDES }}-
       - name: Kokoro (CPU, Python 3.12) for the shot's voice
-        if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == ''
+        if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == '' && inputs.resume == ''
         run: |
           python3.12 -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           python3.12 -m pip install -q -r engine/audio/tts/requirements.txt
           python3.12 -c "import os, sys, unidic; sys.exit(0 if os.path.exists(os.path.join(unidic.DICDIR, 'mecabrc')) else 1)" \
             || python3.12 -m unidic download
       - name: Voiced lines and the Kokoro model (the 3D workflow's cache)
-        if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == ''
+        if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == '' && inputs.resume == ''
         uses: actions/cache@v6
         with:
           path: |
@@ -103,20 +127,23 @@ jobs:
           key: cgi-voices-${{ hashFiles('films/*/style_bible/dialogue.json', 'engine/audio/voice.py', 'engine/audio/tts/*') }}
           restore-keys: cgi-voices-
       - name: Voice the shot
-        if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == ''
+        if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == '' && inputs.resume == ''
         run: python -m engine cgi voices "$SHOT" --python "$(which python3.12)"
-      - name: Blender (bpy, Python 3.13), Kaggle and the review tools
+      - name: Kaggle and the review tools
+        run: pip install -q pillow "kaggle>=1.7" six
+      - name: Blender (bpy, Python 3.13)
+        if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == '' && inputs.resume == ''
         run: |
-          pip install -q -r engine/cgi/render/blender/requirements.txt pillow "kaggle>=1.7" six
+          pip install -q -r engine/cgi/render/blender/requirements.txt
           python -c "import bpy; print('bpy', bpy.app.version_string)"
       - name: Render the shot and its guides
-        if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == ''
+        if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == '' && inputs.resume == ''
         run: |
           export BLENDER="$(which python)"
           python -m engine cgi render "$SHOT" --size "$SIZE" --guides "${{ inputs.controls }}"
           ls -la "$CGI/$SHOT"
       - name: Keep the render for the next test now, not when this one ends (a test may wait hours on its GPU)
-        if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == ''
+        if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == '' && inputs.resume == ''
         uses: actions/cache/save@v6
         with:
           path: |
@@ -126,17 +153,52 @@ jobs:
           key: ${{ steps.render-cache.outputs.cache-primary-key }}
       - name: The ledger (read here only, to find the chosen stills if they are not approved yet)
         run: if [ -f "state/$(basename "$LEDGER")" ]; then cp "state/$(basename "$LEDGER")" "$LEDGER"; fi
+      - name: Colab CLI and sign-in (a race asks Colab for its GPU)
+        if: inputs.backend == 'both' && inputs.collect == ''
+        env:
+          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
+        run: |
+          if [ -z "$COLAB_ADC_JSON" ]; then echo "Colab is not set up (secret COLAB_ADC_JSON); see docs/colab.md"; exit 1; fi
+          pip install -q google-colab-cli
+          mkdir -p "$HOME/.config/gcloud"
+          printf '%s' "$COLAB_ADC_JSON" > "$HOME/.config/gcloud/application_default_credentials.json"
+          chmod 600 "$HOME/.config/gcloud/application_default_credentials.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$HOME/.config/gcloud/application_default_credentials.json" >> "$GITHUB_ENV"
       - name: Finish on ${{ inputs.backend }}
+        id: finish
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
           GH_TOKEN: ${{ github.token }}
+          COLAB_AUTH: adc
+          COLAB_CLI_REQUEST_TIMEOUT: "600"   # A100s can take minutes to assign; the CLI's own default gives up at 120 s
+          COLAB_CLI_ASSIGN_RETRIES: "1"
         run: |
           set -o pipefail
           if [ -n "${{ inputs.collect }}" ]; then
-            python -m engine finish-test --collect "${{ inputs.collect }}" --work finish-work | tee finish-test.txt
+            b=""
+            if [ "${{ inputs.backend }}" = "kaggle" ]; then b="--backend kaggle"; fi
+            python -m engine finish-test --collect "${{ inputs.collect }}" $b --work finish-work | tee finish-test.txt
             exit 0
+          fi
+          if [ "${{ inputs.backend }}" = "both" ]; then
+            set +e
+            if [ -n "${{ inputs.resume }}" ]; then
+              python -m engine finish-test --resume "${{ inputs.resume }}" --work finish-work | tee finish-test.txt
+            else
+              python -m engine finish-test "$SHOT" --engine "${{ inputs.engine }}" --controls "${{ inputs.controls }}" \
+                --backend both --minutes "${{ inputs.minutes }}" --every "${{ inputs.every }}" \
+                --race-hours "${{ inputs.race_hours }}" --colab-minutes "${{ inputs.colab_minutes }}" \
+                --work finish-work --chosen-refs | tee finish-test.txt
+            fi
+            code=${PIPESTATUS[0]}
+            set -e
+            if [ "$code" = "4" ]; then                   # no GPU yet: the next job carries the race on
+              echo "continue=$(cat finish-work/race-continue.txt)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            exit "$code"
           fi
           if [ "${{ inputs.backend }}" = "kaggle" ]; then kaggle kernels list --mine || true; fi
           keep=""
@@ -144,6 +206,28 @@ jobs:
           python -m engine finish-test "$SHOT" --engine "${{ inputs.engine }}" --controls "${{ inputs.controls }}" \
             --backend "${{ inputs.backend }}" --minutes "${{ inputs.minutes }}" --work finish-work --chosen-refs \
             $keep | tee finish-test.txt
+      - name: Stop any Colab GPU VM left running
+        # Runs even when the race failed or was cancelled: a VM nobody watches still bills units.
+        if: always() && inputs.backend == 'both' && inputs.collect == ''
+        env:
+          COLAB_AUTH: adc
+        run: python -m engine colab-sweep
+      - name: A cancelled race stays stopped (colab-run would carry it on otherwise)
+        if: cancelled() && inputs.backend == 'both' && inputs.collect == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -m engine finish-test --stop-race --work finish-work
+      - name: Forget the Colab sign-in
+        if: always()
+        run: rm -f "$HOME/.config/gcloud/application_default_credentials.json"
+      - name: The race carries on in a new job
+        if: success() && steps.finish.outputs.continue != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/finish-test.yml/dispatches" -f ref=main \
+            -f "inputs[backend]=both" -f "inputs[resume]=${{ steps.finish.outputs.continue }}" \
+            -f "inputs[shot]=$SHOT" -f "inputs[size]=$SIZE" -f "inputs[controls]=${{ inputs.controls }}"
       - name: Summary
         if: always()
         run: |
@@ -164,6 +248,7 @@ jobs:
             finish-work/*/*.json
             finish-work/*/out/
             finish-work/*/kernel/
+            colab-logs/
             ${{ env.CGI }}/${{ inputs.shot }}/*.mp4
           if-no-files-found: ignore
           retention-days: 7

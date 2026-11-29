@@ -33,7 +33,7 @@ from ... import steps
 from ...cgi import config as cgi_config
 from ...project import Project
 from ...scheduler.batches import pack
-from ..base import WORKER_PACKAGES
+from ..base import WORKER_PACKAGES, Status
 from ..release import Release
 from ..release import names as batch_names
 from .provider import DEFAULT_ACCELERATOR, NAME, KaggleError, settings
@@ -43,6 +43,7 @@ NOTES = ("AI finish tests, one shot at a time, outside the production ledger (py
          ".github/workflows/finish-test.yml): each test's inputs, finished clips, side-by-sides and log.")
 TILE = (640, 360)              # each picture's size in a side-by-side video
 BACKENDS = ("kaggle", "colab")
+BOTH = "both"                    # the race: Kaggle and Colab at once (start_race, race)
 COLAB = "colab"                # the Colab runner's prefix in the batches release (engine/providers/colab)
 COLAB_PICKUP_MINUTES = 75      # the runner looks every 30 minutes; after this the test takes its batch down
 
@@ -308,9 +309,8 @@ def run(p: Project, kgc, release: Release, shot_id: str, engines: list[str], con
     return _report(p, t, release, results, seen, (time.time() - t0) / 60, backend)
 
 
-def collect(p: Project, release: Release, batches: Release, test_id: str, work: Path) -> dict:
-    """A Colab test whose results came back after its finish-test stopped waiting (--keep): the test is
-    rebuilt from its inputs on the release finish-tests, its results taken from the batches release."""
+def load(p: Project, release: Release, test_id: str, work: Path) -> dict:
+    """A test rebuilt from its inputs on the release finish-tests, for a later job to collect or race it."""
     folder = work / test_id
     assets = release.assets()
     name = f"{test_id}-inputs.tar.gz"
@@ -325,14 +325,213 @@ def collect(p: Project, release: Release, batches: Release, test_id: str, work: 
         except TypeError:                                # Python before 3.11.4
             tar.extractall(data)
     m = json.loads((data / "manifest.json").read_text(encoding="utf-8"))
-    t = {"test_id": test_id, "folder": folder, "data": data, "jobs": m["jobs"], "ref": notebook_ref(p),
-         "engines": list(dict.fromkeys(j["engine"] for j in m["jobs"])), "shot": m["jobs"][0]["shot_id"]}
+    return {"test_id": test_id, "folder": folder, "data": data, "jobs": m["jobs"], "ref": notebook_ref(p),
+            "engines": list(dict.fromkeys(j["engine"] for j in m["jobs"])), "shot": m["jobs"][0]["shot_id"]}
+
+
+def collect(p: Project, release: Release, batches: Release, test_id: str, work: Path, kgc=None) -> dict:
+    """A test whose results came back after its finish-test stopped waiting: a kept Colab test (its results
+    from the batches release) or, with `kgc`, a Kaggle run of it (its notebook's output)."""
+    t = load(p, release, test_id, work)
+    if kgc is not None:
+        st = str(kgc.status(t["ref"]))
+        if st not in (Status.COMPLETE, Status.ERROR, Status.CANCELLED):
+            return {"test": test_id, "error": f"no results yet (Kaggle: {st})", "jobs": {}, "files": []}
+        out = t["folder"] / "out"
+        try:
+            kgc.output(t["ref"], out)
+        except KaggleError as e:
+            return {"test": test_id, "error": f"Kaggle kept no output: {e}", "jobs": {}, "files": []}
+        return _report(p, t, release, _results(out), ["collected"], 0.0, NAME)
     a = batches.assets()
     n = batch_names(test_id, COLAB)
     if n["results"] not in a:
         st = "running" if n["claim"] in a else "waiting" if n["inputs"] in a else "gone"
         return {"test": test_id, "error": f"no results yet ({st})", "jobs": {}, "files": []}
     return _report(p, t, release, _take_results(t, batches, a), ["collected"], 0.0, COLAB)
+
+
+# The race (--backend both): one test offered to Kaggle and Colab at once; the first to give it a GPU runs it.
+#   Kaggle  a fresh saved version of the test's notebook is pushed once and waits in Kaggle's queue (free).
+#   Colab   every `every_minutes`, one round of GPU requests (each of colab.gpus once). Asked only while the run
+#           would still fit in this GitHub job, and never once Kaggle has started the test (the owner's units).
+# A GitHub job lasts six hours: the race saves its state (RACE, on the release finish-tests) and the workflow
+# starts the next job, which carries on. While the state says "racing", the race holds Colab: colab-run.yml
+# leaves it alone and carries the race on if its next job was lost.
+RACE = "race.json"
+RACING, DONE, GAVE_UP, STOPPED = "racing", "done", "gave up", "stopped"
+KAGGLE_POLL_MINUTES = 5          # once Kaggle runs the test, how often to look
+
+
+def race_state(release: Release, work: Path) -> dict | None:
+    """The race's state on the release finish-tests, or None if there is none (or GitHub did not answer)."""
+    a = release.assets()
+    if RACE not in a:
+        return None
+    f = work / "race-state" / RACE
+    f.parent.mkdir(parents=True, exist_ok=True)
+    release.download(a[RACE], f)
+    return json.loads(f.read_text(encoding="utf-8"))
+
+
+def _save(release: Release, state: dict, folder: Path, now=time.time) -> None:
+    state["updated"] = now()
+    f = folder / RACE
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(state, indent=1))
+    try:
+        release.upload(f)
+    except Exception as e:  # noqa: BLE001 - the next save tries again
+        print(f"could not save the race's state: {e}", flush=True)
+
+
+def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[str], controls: list[str], work: Path,
+               minutes: int, every: float, hours: float, colab_minutes: int, engine_set: str = "gpu",
+               now=time.time) -> tuple[dict, dict]:
+    """Build the test, put its inputs up and push a fresh saved version of its notebook to Kaggle (each new run
+    is a new version). (the test, the race's state)."""
+    t = build(p, shot_id, engines, controls, work, release, minutes, engine_set)
+    release.ensure(NOTES)
+    release.upload(t["archive"])
+    started = now()
+    state = {"test_id": t["test_id"], "shot": shot_id, "engines": engines, "controls": controls, "status": RACING,
+             "started": started, "until": started + hours * 3600, "every_minutes": every,
+             "kaggle_minutes": minutes, "colab_minutes": colab_minutes, "winner": None, "kaggle": "pushed",
+             "kaggle_seen": [], "colab_rounds": 0, "colab_last": "", "jobs": 0}
+    try:
+        kgc.push(t["kernel"], p.config[NAME].get("accelerator", DEFAULT_ACCELERATOR), minutes * 60)
+    except KaggleError as e:                             # e.g. Kaggle's two GPU sessions are taken
+        state["kaggle"] = f"out: not started ({e})"[:400]
+    print(f"{t['test_id']}: {len(t['jobs'])} job(s), raced on Kaggle and Colab; inputs at "
+          f"{release.url(t['archive'].name)}", flush=True)
+    _save(release, state, t["folder"], now)
+    return t, state
+
+
+def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end: float, sleep=time.sleep,
+         now=time.time) -> tuple[str, dict | None]:
+    """Race the test until a GPU runs it, the race's time is up, or this job's is.
+    colab: .attempt(t) -> (results or None, why), one round of GPU requests that runs the test if one is granted,
+    and .cap_seconds, how long such a run may take; or None for Kaggle alone.
+    ("done", summary) or ("gave up", summary); ("continue", None): the next job carries on."""
+    state.update(status=RACING, jobs=int(state.get("jobs", 0)) + 1)
+    every = float(state["every_minutes"]) * 60
+    while True:
+        slot = now()
+        out_of_it = str(state.get("kaggle", "")).startswith("out:")
+        if not out_of_it:
+            st = str(kgc.status(t["ref"]))
+            seen = state.setdefault("kaggle_seen", [])
+            if not seen or seen[-1] != st:
+                seen.append(st)
+                print(f"{(slot - state['started']) / 3600:5.1f} h  Kaggle: {st}", flush=True)
+            state["kaggle"] = st
+            ran = Status.RUNNING in seen
+            overdue = (st == Status.RUNNING and slot - float(state.setdefault("kaggle_running_since", slot))
+                       > (float(state["kaggle_minutes"]) + 60) * 60)
+            if st == Status.RUNNING and not overdue:
+                state["winner"] = NAME
+            elif overdue or st == Status.COMPLETE or (ran and st in (Status.ERROR, Status.CANCELLED)):
+                state["winner"] = NAME
+                return _race_over(p, t, release, state, _kaggle_results(kgc, t, overdue), NAME, now)
+            elif st in (Status.ERROR, Status.CANCELLED):  # gone before it ever ran: Colab carries on alone
+                state["kaggle"] = f"out: {st} before it ran"
+                out_of_it = True
+        if state.get("winner") == NAME:                  # Kaggle runs it: wait, and leave Colab alone
+            if now() + KAGGLE_POLL_MINUTES * 60 > job_end:
+                _save(release, state, t["folder"], now)
+                return "continue", None
+            _save(release, state, t["folder"], now)
+            sleep(KAGGLE_POLL_MINUTES * 60)
+            continue
+        if out_of_it and colab is None:
+            return _race_over(p, t, release, state, {"error": f"no GPU to race on: Kaggle {state['kaggle']}"},
+                              None, now, GAVE_UP)
+        if colab is not None and now() + colab.cap_seconds < job_end:
+            results, why = colab.attempt(t)
+            state["colab_rounds"] = int(state.get("colab_rounds", 0)) + 1
+            if results is not None:
+                state["winner"] = COLAB
+                return _race_over(p, t, release, state, results, COLAB, now)
+            state["colab_last"] = why[-400:]
+            print(f"{(now() - state['started']) / 3600:5.1f} h  Colab round {state['colab_rounds']}: {why[-300:]}",
+                  flush=True)
+        if now() > float(state["until"]):
+            hours = (now() - state["started"]) / 3600
+            return _race_over(p, t, release, state,
+                              {"error": f"no GPU from Kaggle or Colab in {hours:.0f} h (Kaggle: {state['kaggle']}; "
+                                        f"Colab: {state['colab_rounds']} round(s), last: {state['colab_last']})"},
+                              None, now, GAVE_UP)
+        nxt = slot + every
+        if nxt + (colab.cap_seconds if colab is not None else 60.0) > job_end:
+            _save(release, state, t["folder"], now)      # the next round would not fit: a new job gets a full one
+            return "continue", None
+        _save(release, state, t["folder"], now)
+        sleep(max(0.0, nxt - now()))
+
+
+def _kaggle_results(kgc, t: dict, overdue: bool = False) -> dict:
+    """What the test's notebook kept. Kaggle's output is its latest finished version's: never another test's."""
+    out = t["folder"] / "out"
+    try:
+        kgc.output(t["ref"], out)
+    except KaggleError as e:
+        print(f"no output: {e}", flush=True)
+    res = _results(out)
+    if res.get("batch_id") not in (None, t["test_id"]):
+        return {"error": f"Kaggle's output is another run's ({res.get('batch_id')}), not this test's"}
+    if overdue:
+        res.setdefault("error", "Kaggle still said running long after the notebook's time limit; what it kept")
+    return res
+
+
+def _race_over(p: Project, t: dict, release: Release, state: dict, results: dict, backend: str | None, now,
+               status: str = DONE) -> tuple[str, dict]:
+    state.update(status=status, finished=now())
+    seen = [f"kaggle: {' > '.join(state.get('kaggle_seen') or [str(state.get('kaggle'))])}",
+            f"colab: {state.get('colab_rounds', 0)} round(s) of GPU requests"]
+    s = _report(p, t, release, results, seen, (now() - float(state["started"])) / 60, backend or "both")
+    s["race"] = {k: state.get(k) for k in ("winner", "kaggle", "colab_rounds", "colab_last", "jobs")}
+    if backend == COLAB:
+        s["where"] = "a Colab VM the race opened (finish-test --backend both)"
+    elif backend is None:
+        s["where"] = "nowhere: neither Kaggle nor Colab gave it a GPU"
+    _save(release, state, t["folder"], now)              # not "racing" any more: colab-run takes Colab back
+    return ("done" if status == DONE else status), s
+
+
+def stop_race(release: Release, work: Path) -> dict | None:
+    """The owner stopped the race (its run was cancelled): it stays stopped; --resume starts it again."""
+    state = race_state(release, work)
+    if state and state.get("status") == RACING:
+        state["status"] = STOPPED
+        _save(release, state, work / "race-state")
+    return state
+
+
+class ColabSide:
+    """The race's Colab half: one round of GPU requests per attempt, the test run on the first GPU granted
+    (colab runner.run_inputs: the same balance guards as a batch, the VM always stopped)."""
+
+    def __init__(self, cli, cfg: dict, packages: list[str], minutes: float, work: Path):
+        from ..colab import runner  # noqa: PLC0415
+        self.runner, self.cli, self.cfg = runner, cli, cfg
+        self.packages, self.minutes, self.work = packages, minutes, work
+        self.cap_seconds = runner.wait_cap_seconds(cfg, minutes)
+        self.swept = False
+
+    def attempt(self, t: dict) -> tuple[dict | None, str]:
+        if not self.swept:                               # a VM a lost race job left behind still bills
+            self.runner.stop_gpu_vms(self.cli, why="left behind before this race job")
+            self.swept = True
+        rj, why = self.runner.run_inputs(self.cli, self.cfg, t["data"], t["test_id"], self.work / "colab",
+                                         self.packages, self.minutes)
+        if rj is None:
+            return None, why
+        res = rj.pop("_out", None)
+        if res:                                          # where compare() looks for the clips
+            shutil.copytree(res, t["folder"] / "out", dirs_exist_ok=True)
+        return rj, ""
 
 
 def _report(p: Project, t: dict, release: Release, results: dict, seen: list[str], minutes: float,
