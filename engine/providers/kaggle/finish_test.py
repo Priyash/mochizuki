@@ -523,27 +523,42 @@ def stop_race(release: Release, work: Path) -> dict | None:
 
 class ColabSide:
     """The race's Colab half: one round of GPU requests per attempt, the test run on the first GPU granted
-    (colab runner.run_inputs: the same balance guards as a batch, the VM always stopped)."""
+    (colab runner.run_inputs: the same balance guards as a batch, the VM always stopped). The round asks
+    colab.finish_gpus in order (else colab.gpus): bf16 GPUs only, and "NAME:hm" is the high-RAM shape
+    (the A100's is its 80 GB card), billed at units_per_hour["NAME:hm"]."""
+
+    NAMES = {"A100:hm": "A100 80GB"}
 
     def __init__(self, cli, cfg: dict, packages: list[str], minutes: float, work: Path):
         from ..colab import runner  # noqa: PLC0415
         self.runner, self.cli, self.cfg = runner, cli, cfg
         self.packages, self.minutes, self.work = packages, minutes, work
+        self.gpus = list(cfg.get("finish_gpus") or cfg["gpus"])
         self.cap_seconds = runner.wait_cap_seconds(cfg, minutes)
         self.swept = False
+
+    def _cfg(self, spec: str) -> dict:
+        base, _, shape = spec.partition(":")
+        rates = self.cfg["units_per_hour"]
+        return {**self.cfg, "gpus": [base], "high_mem_gpus": [base] if shape == "hm" else [],
+                "units_per_hour": {**rates, base: float(rates.get(spec, rates.get(base, 6.0)))}}
 
     def attempt(self, t: dict) -> tuple[dict | None, str]:
         if not self.swept:                               # a VM a lost race job left behind still bills
             self.runner.stop_gpu_vms(self.cli, why="left behind before this race job")
             self.swept = True
-        rj, why = self.runner.run_inputs(self.cli, self.cfg, t["data"], t["test_id"], self.work / "colab",
-                                         self.packages, self.minutes)
-        if rj is None:
-            return None, why
-        res = rj.pop("_out", None)
-        if res:                                          # where compare() looks for the clips
-            shutil.copytree(res, t["folder"] / "out", dirs_exist_ok=True)
-        return rj, ""
+        why = []
+        for spec in self.gpus:                           # one request per GPU (and shape), in order
+            rj, w = self.runner.run_inputs(self.cli, self._cfg(spec), t["data"], t["test_id"], self.work / "colab",
+                                           self.packages, self.minutes)
+            if rj is not None:
+                rj["gpu"] = self.NAMES.get(spec, spec)
+                res = rj.pop("_out", None)
+                if res:                                  # where compare() looks for the clips
+                    shutil.copytree(res, t["folder"] / "out", dirs_exist_ok=True)
+                return rj, ""
+            why.append(w if spec == spec.partition(":")[0] else f"{self.NAMES.get(spec, spec)}: {w}")
+        return None, "; ".join(why)
 
 
 def _report(p: Project, t: dict, release: Release, results: dict, seen: list[str], minutes: float,

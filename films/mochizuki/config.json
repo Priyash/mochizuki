@@ -420,10 +420,18 @@
       "A100",
       "L4"
     ],
+    "finish_gpus": [
+      "A100",
+      "L4",
+      "A100:hm",
+      "G4"
+    ],
+    "_finish_gpus_note": "A finish race (finish-test --backend both) asks these, one request each, in this order: bf16 GPUs only (the owner, 29 Nov: no T4; it has no bf16, and Wan in fp16 risks the NaNs Qwen had). A100:hm is the high-RAM A100, its 80 GB card (7.52 units/h from a public table of March 2026, not probed on this account); G4 is the RTX PRO 6000 (96 GB). The film's own batches keep gpus.",
     "units_per_hour": {
       "T4": 1.24,
       "L4": 1.71,
       "A100": 5.4,
+      "A100:hm": 7.52,
       "G4": 8.71
     },
     "total_cap_units": 100,

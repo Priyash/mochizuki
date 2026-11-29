@@ -616,7 +616,8 @@ def test_a_race_runs_on_kaggle_when_its_queue_moves_first_and_then_never_asks_co
     meta, accelerator, timeout = kaggle.pushed[0]
     assert len(kaggle.pushed) == 1 and (accelerator, timeout) == ("NvidiaTeslaT4", 300 * 60)   # one fresh version
     asks = [c for c in vm.calls if c[0] == "new"]
-    assert [c[c.index("--gpu") + 1] for c in asks] == ["A100", "L4", "A100", "L4"]   # at 0 and 30 min, not after
+    per_round = [g.partition(":")[0] for g in colab.gpus]                  # the film's finish GPUs, in order
+    assert [c[c.index("--gpu") + 1] for c in asks] == per_round * 2          # at 0 and 30 min, not after
     state = json.loads((fr.dir / ft.RACE).read_text())
     assert (state["status"], state["winner"], state["colab_rounds"]) == ("done", "kaggle", 2)
     assert f"{t['test_id']}-ai_finish_720-depth-middle.png" in fr.names()
@@ -714,3 +715,30 @@ def test_a_race_takes_down_a_kept_colab_test_of_its_shot_and_nothing_else(tmp_pa
                     "colab-ft-1-05-20261128-212507.tar.gz"]
     assert sorted(fb.names()) == ["colab-b20261129-000000-abcd.tar.gz", "colab-ft-1-05-20261127-101010.results.tar.gz",
                                   "colab-ft-2-01-20261128-111111.tar.gz"]       # other shots and the film's own stay
+
+
+@needs_ffmpeg
+def test_a_race_round_asks_each_bf16_gpu_in_turn_the_80_gb_a100_by_its_high_ram_shape(tmp_path):
+    pytest.importorskip("PIL")
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, grant=("G4",))
+    colab.gpus = ["A100", "L4", "A100:hm", "G4"]
+    results, why = colab.attempt(t)
+    asks = [c[c.index("--gpu") + 1:] for c in vm.calls if c[0] == "new"]
+    assert asks == [["A100"], ["L4"], ["A100", "--high-mem"], ["G4"]]
+    assert results is not None and results["gpu"] == "G4" and all(j["ok"] for j in results["jobs"].values())
+    from test_colab import FakeColab
+    colab.cli = vm = FakeColab(tmp_path / "vm2", grant={"A100"})
+    colab.gpus = ["A100:hm"]
+    results, why = colab.attempt(t)
+    assert [c[c.index("--gpu") + 1:] for c in vm.calls if c[0] == "new"] == [["A100", "--high-mem"]]
+    assert results["gpu"] == "A100 80GB"
+
+
+def test_the_films_finish_race_asks_bf16_gpus_only_and_its_batches_keep_theirs():
+    import json as _json
+    from pathlib import Path as _Path
+    c = _json.loads((_Path(__file__).resolve().parents[1] / "films" / "mochizuki" / "config.json")
+                    .read_text())["colab"]
+    assert c["gpus"] == ["A100", "L4"]
+    assert "T4" not in c["finish_gpus"] and set(c["finish_gpus"]) <= {"A100", "L4", "A100:hm", "G4", "H100"}
+    assert all(g in c["units_per_hour"] for g in c["finish_gpus"])
