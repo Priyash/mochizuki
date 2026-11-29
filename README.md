@@ -199,13 +199,16 @@ test on Colab with your units, only when you have said yes: the inputs wait in t
 scheduled Colab runner, and are taken down if no runner takes them within 75 minutes.
 
 `--backend both` races the test on both, also only with your yes: a fresh saved version of its notebook waits in
-Kaggle's queue, and every 30 minutes (`--every`) the job asks Colab for a GPU (A100, then L4). The first to
-give one runs the test; once Kaggle has started it, Colab is never asked again. Colab is asked only while a
-run (`--colab-minutes`, 150) still fits in the GitHub job, and a job hands the race over to the next one
-(`--resume TEST_ID`) before its six hours are up; `--race-hours` (72) ends it. While it races it holds Colab:
-`colab-run` leaves Colab alone and starts the race's next job if one went missing. Cancelling a race's run
-stops it (`--stop-race` does the same); `--resume` starts it again. A Kaggle run finishing after the race ended
-comes back with `--collect TEST_ID --backend kaggle`.
+Kaggle's queue, and every 30 minutes (`--every`) the job asks Colab for a GPU, bf16 ones first (`colab.finish_gpus`:
+A100, L4, the 80 GB A100, G4), then a high-RAM T4. A T4 (Kaggle's or Colab's) has no bf16 and runs in fp16: its run
+ends the race only if every clip came out clean (the worker fails NaN or blank frames, the way fp16 overflows);
+one that did not is reported on its own (`<test>-kaggle-...`, `<test>-t4-...`) and the race goes on with bf16
+GPUs alone. While Kaggle runs the test, Colab is asked for bf16 GPUs only; a bf16 GPU granted then still runs it.
+Each GPU is asked only while its run (`--colab-minutes`, 150; `colab.finish_minutes` for a slower one) still fits
+in the GitHub job, and a job hands the race over to the next one (`--resume TEST_ID`) before its six hours are
+up; `--race-hours` (72) ends it. While it races it holds Colab: `colab-run` leaves Colab alone and starts the
+race's next job if one went missing. Cancelling a race's run stops it (`--stop-race` does the same); `--resume`
+starts it again. A Kaggle run finishing after the race ended comes back with `--collect TEST_ID --backend kaggle`.
 
 Its summary gives the GPU seconds per second of film, which prices the whole film. A finish for the film
 itself goes through the ledger: `python -m engine batch --chapter 1 --stage ai_finish --shot 1-05`, then

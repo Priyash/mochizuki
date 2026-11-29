@@ -424,11 +424,16 @@
       "A100",
       "L4",
       "A100:hm",
-      "G4"
+      "G4",
+      "T4:hm"
     ],
-    "_finish_gpus_note": "A finish race (finish-test --backend both) asks these, one request each, in this order: bf16 GPUs only (the owner, 29 Nov: no T4; it has no bf16, and Wan in fp16 risks the NaNs Qwen had). A100:hm is the high-RAM A100, its 80 GB card (7.52 units/h from a public table of March 2026, not probed on this account); G4 is the RTX PRO 6000 (96 GB). The film's own batches keep gpus.",
+    "finish_minutes": {
+      "T4:hm": 240
+    },
+    "_finish_gpus_note": "A finish race (finish-test --backend both) asks these, one request each, in this order. The owner, 30 Nov: bf16 first, then fp16. The bf16 GPUs come first; the T4 last: it has no bf16 and runs in fp16, and its run counts only if every clip came out clean (the worker fails NaN or blank frames, the way fp16 overflows). A100:hm is the high-RAM A100, its 80 GB card (7.52 units/h from a public table of March 2026, not probed on this account); G4 is the RTX PRO 6000 (96 GB); T4:hm is a high-RAM T4 (the 14B needs the RAM to offload into; billed at the standard T4's probed rate until a run measures it), given 240 minutes in finish_minutes because it is slow. The film's own batches keep gpus.",
     "units_per_hour": {
       "T4": 1.24,
+      "T4:hm": 1.24,
       "L4": 1.71,
       "A100": 5.4,
       "A100:hm": 7.52,

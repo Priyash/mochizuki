@@ -564,9 +564,10 @@ class _KaggleQueue(_KaggleHere):
     """Kaggle with a queue: the pushed notebook waits until `starts_at` seconds have passed on the clock, then
     runs (the worker with stand-in engines); `gone`: the notebook was deleted before it ever ran."""
 
-    def __init__(self, release_dir, tmp, clock, starts_at=None, gone=False):
+    def __init__(self, release_dir, tmp, clock, starts_at=None, gone=False, runs_for=0.0, broken=False):
         super().__init__(release_dir, tmp)
         self.clock, self.starts_at, self.gone, self.state, self.t0 = clock, starts_at, gone, "none", clock.time()
+        self.runs_for, self.broken = runs_for, broken
 
     def push(self, folder, accelerator, timeout_s):
         self.folder = folder
@@ -576,16 +577,24 @@ class _KaggleQueue(_KaggleHere):
     def status(self, ref):
         if self.gone:
             return "error"
-        if self.state == "running":                       # it ran while nobody looked
-            super().push(self.folder, *self.pushed[-1][1:])
+        if self.state == "running" and self.clock.time() - self.t0 >= self.starts_at + self.runs_for:
+            super().push(self.folder, *self.pushed[-1][1:])   # it ran while nobody looked
             self.pushed.pop()
             self.state = "complete"
+            if self.broken:                                     # an fp16 overflow: the worker's guard failed it
+                rj = next((self.tmp / "working").rglob("results.json"))
+                r = json.loads(rj.read_text())
+                for j in r["jobs"].values():
+                    j.update(ok=False, error="RuntimeError('finish came out blank or NaN; this GPU may not handle '"
+                                             "'the chosen dtype.')")
+                rj.write_text(json.dumps(r))
         elif self.state == "queued" and self.starts_at is not None and self.clock.time() - self.t0 >= self.starts_at:
             self.state = "running"
         return self.state
 
 
-def _race(tmp_path, kaggle_starts_at=None, kaggle_gone=False, grant=(), hours=72.0):
+def _race(tmp_path, kaggle_starts_at=None, kaggle_gone=False, grant=(), hours=72.0, role="prefer-bf16",
+          kaggle_runs_for=0.0, kaggle_broken=False):
     from test_colab import FakeColab
     from test_mac import FakeRelease
 
@@ -596,19 +605,20 @@ def _race(tmp_path, kaggle_starts_at=None, kaggle_gone=False, grant=(), hours=72
     fr = FakeRelease(tmp_path / "finish-tests")
     rel = Release("o/r", gh=fr.gh, tag=ft.RELEASE)
     clock = _Clock()
-    kaggle = _KaggleQueue(fr.dir, tmp_path / "kaggle", clock, kaggle_starts_at, kaggle_gone)
+    kaggle = _KaggleQueue(fr.dir, tmp_path / "kaggle", clock, kaggle_starts_at, kaggle_gone, kaggle_runs_for,
+                          kaggle_broken)
     vm = FakeColab(tmp_path / "vm", grant=grant)
     colab = ft.ColabSide(vm, cb.settings(proj), [], 150, tmp_path / "work")
     t, st = ft.start_race(proj, kaggle, rel, SHOT, ["ai_finish", "ai_finish_720"], ["depth"], tmp_path / "work",
-                          300, 30, hours, 150, now=clock.time)
+                          300, 30, hours, 150, now=clock.time, kaggle_role=role)
     return proj, fr, rel, clock, kaggle, vm, colab, t, st
 
 
 @needs_ffmpeg
-def test_a_race_runs_on_kaggle_when_its_queue_moves_first_and_then_never_asks_colab(tmp_path):
+def test_a_first_wins_race_runs_on_kaggle_when_its_queue_moves_first_and_then_never_asks_colab(tmp_path):
     pytest.importorskip("PIL")
     from engine.providers.kaggle import finish_test as ft
-    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, kaggle_starts_at=45 * 60)
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, kaggle_starts_at=45 * 60, role="race")
     outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep,
                          now=clock.time)
     assert outcome == "done" and s["backend"] == "kaggle", s
@@ -739,6 +749,73 @@ def test_the_films_finish_race_asks_bf16_gpus_only_and_its_batches_keep_theirs()
     from pathlib import Path as _Path
     c = _json.loads((_Path(__file__).resolve().parents[1] / "films" / "mochizuki" / "config.json")
                     .read_text())["colab"]
-    assert c["gpus"] == ["A100", "L4"]
-    assert "T4" not in c["finish_gpus"] and set(c["finish_gpus"]) <= {"A100", "L4", "A100:hm", "G4", "H100"}
-    assert all(g in c["units_per_hour"] for g in c["finish_gpus"])
+    assert c["gpus"] == ["A100", "L4"]                                        # the stills: bf16 GPUs only
+    fp16 = [g for g in c["finish_gpus"] if g.partition(":")[0] == "T4"]
+    assert fp16 == ["T4:hm"] and c["finish_gpus"][-1] == "T4:hm"             # bf16 first, then fp16
+    assert all(g in c["units_per_hour"] for g in c["finish_gpus"]) and c["finish_minutes"]["T4:hm"] > 150
+
+
+def _asks(vm):
+    return [c[c.index("--gpu") + 1:] for c in vm.calls if c[0] == "new"]
+
+
+@needs_ffmpeg
+def test_a_clean_fp16_run_on_kaggle_ends_the_race_when_no_bf16_gpu_came_first(tmp_path):
+    pytest.importorskip("PIL")
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, kaggle_starts_at=45 * 60)
+    assert st["kaggle_role"] == "prefer-bf16"
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep, now=clock.time)
+    assert outcome == "done" and s["backend"] == "kaggle" and s["precision"].startswith("fp16"), s
+    assert all(j["ok"] for j in s["jobs"].values())
+    asks = _asks(vm)
+    assert asks.count(["T4", "--high-mem"]) == 2 and asks[-1] == ["G4"]   # 0 and 30 min; none while Kaggle ran it
+    assert len(asks) == 5 + 5 + 4
+
+
+@needs_ffmpeg
+def test_an_fp16_run_that_does_not_hold_up_is_reported_on_its_own_and_bf16_carries_on(tmp_path):
+    pytest.importorskip("PIL")
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, kaggle_starts_at=45 * 60, kaggle_broken=True)
+
+    def sleep(s):                                         # an A100 comes free after two hours
+        clock.sleep(s)
+        if clock.time() - st["started"] >= 120 * 60:
+            vm.grant = {"A100"}
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=sleep, now=clock.time)
+    assert outcome == "done" and s["backend"] == "colab" and s["precision"] == "bf16" and s["gpu"] == "A100", s
+    assert s["race"]["fp16"] == "failed on kaggle: NaN or blank frames (fp16 overflow)"
+    assert s["race"]["kaggle_check"]["ok"] == 0 and all(j["ok"] for j in s["jobs"].values())
+    assert _asks(vm).count(["T4", "--high-mem"]) == 2                    # never again once fp16 broke
+    names = fr.names()
+    assert f"{t['test_id']}-kaggle-summary.json" in names and f"{t['test_id']}-summary.json" in names
+
+
+@needs_ffmpeg
+def test_a_colab_t4_runs_the_test_in_fp16_when_every_bf16_gpu_is_refused(tmp_path):
+    pytest.importorskip("PIL")
+    from engine.providers.colab import SESSION_PREFIX
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, grant=("T4",))
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep, now=clock.time)
+    assert outcome == "done" and s["backend"] == "colab" and (s["gpu"], s["precision"]) == ("T4", "fp16"), s
+    assert _asks(vm) == [["A100"], ["L4"], ["A100", "--high-mem"], ["G4"], ["T4", "--high-mem"]]
+    manifest = json.loads((tmp_path / "vm" / f"{SESSION_PREFIX}{t['test_id'][-11:]}" / "in" / "manifest.json")
+                          .read_text())
+    assert manifest["deadline_seconds"] == 240 * 60 - 600                 # the T4's own, longer limit
+
+
+@needs_ffmpeg
+def test_a_bf16_gpu_still_wins_while_kaggle_runs_its_fp16(tmp_path):
+    pytest.importorskip("PIL")
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, kaggle_starts_at=0, kaggle_runs_for=3 * 3600)
+
+    def sleep(s):                                         # an A100 comes free after half an hour
+        clock.sleep(s)
+        if clock.time() - st["started"] >= 30 * 60:
+            vm.grant = {"A100"}
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=sleep, now=clock.time)
+    assert outcome == "done" and s["backend"] == "colab" and s["precision"] == "bf16", s
+    assert ["T4", "--high-mem"] not in _asks(vm) and kaggle.state == "running"   # fp16 was under way: no T4 asked

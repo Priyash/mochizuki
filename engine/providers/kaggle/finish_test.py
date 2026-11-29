@@ -174,7 +174,8 @@ def compare(p: Project, t: dict, out: Path, results: dict) -> list[Path]:
         cfg = steps.finish_config(p, job["engine"])
         guide = t["data"] / job["control"]
         refs = [t["data"] / x for x in job.get("refs", [])]
-        base = t["folder"] / job["key"]
+        name = job["key"].replace(t["batch_id"], t["test_id"], 1) if t.get("batch_id") else job["key"]
+        base = t["folder"] / name                       # <test>-kaggle-...: the fp16 check's own names
         finished = base.with_suffix(".mp4")
         shutil.copyfile(clip, finished)
         made += [finished,
@@ -351,16 +352,47 @@ def collect(p: Project, release: Release, batches: Release, test_id: str, work: 
     return _report(p, t, release, _take_results(t, batches, a), ["collected"], 0.0, COLAB)
 
 
-# The race (--backend both): one test offered to Kaggle and Colab at once; the first to give it a GPU runs it.
+# The race (--backend both): one test offered to Kaggle and Colab at once.
 #   Kaggle  a fresh saved version of the test's notebook is pushed once and waits in Kaggle's queue (free).
-#   Colab   every `every_minutes`, one round of GPU requests (each of colab.gpus once). Asked only while the run
-#           would still fit in this GitHub job, and never once Kaggle has started the test (the owner's units).
+#   Colab   every `every_minutes`, one round of GPU requests (colab.finish_gpus, one each): bf16 GPUs first, a
+#           T4 last. Each GPU is asked only while its run would still fit in this GitHub job.
+# kaggle_role "prefer-bf16" (the owner's choice, 30 Nov: bf16 first, then fp16): a T4 (Kaggle's, or Colab's)
+# has no bf16 and runs in fp16. An fp16 run ends the race only if every clip came out clean; one that did not
+# (the NaN or blank frames of an fp16 overflow, which the worker's guard fails; or clips not made) is reported on
+# its own (<test>-kaggle-... or <test>-t4-...) and the race goes on with bf16 GPUs alone. While Kaggle runs the
+# test, Colab is asked for bf16 GPUs only. "race": the first to give a GPU runs it, and Colab is never asked
+# once Kaggle has started the test.
 # A GitHub job lasts six hours: the race saves its state (RACE, on the release finish-tests) and the workflow
 # starts the next job, which carries on. While the state says "racing", the race holds Colab: colab-run.yml
 # leaves it alone and carries the race on if its next job was lost.
 RACE = "race.json"
 RACING, DONE, GAVE_UP, STOPPED = "racing", "done", "gave up", "stopped"
-KAGGLE_POLL_MINUTES = 5          # once Kaggle runs the test, how often to look
+PREFER_BF16, FIRST_WINS = "prefer-bf16", "race"   # kaggle_role
+FP16_GPUS = ("T4",)                                # no bf16 on these: the worker runs them in fp16
+KAGGLE_POLL_MINUTES = 5          # once Kaggle runs the test (first-wins), how often to look
+
+
+def _fp16(spec: str) -> bool:
+    return spec.partition(":")[0] in FP16_GPUS
+
+
+def _clean(t: dict, res: dict) -> bool:
+    """Every clip of the test made and fine."""
+    jobs = res.get("jobs") or {}
+    return bool(t["jobs"]) and all((jobs.get(j["key"]) or {}).get("ok") for j in t["jobs"])
+
+
+def _why_not_clean(t: dict, res: dict) -> str:
+    jobs = res.get("jobs") or {}
+    errs = [str(j.get("error", "")) for j in jobs.values() if not j.get("ok")]
+    if any("blank or NaN" in e for e in errs):
+        return "NaN or blank frames (fp16 overflow)"
+    if errs:
+        return errs[0][:200]
+    missing = [j["key"] for j in t["jobs"] if j["key"] not in jobs]
+    if missing:
+        return f"{len(missing)} clip(s) not made in its time"
+    return str(res.get("error") or "no results")[:200]
 
 
 def race_state(release: Release, work: Path) -> dict | None:
@@ -399,7 +431,7 @@ def take_down_kept(batches: Release, t: dict) -> list[str]:
 
 def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[str], controls: list[str], work: Path,
                minutes: int, every: float, hours: float, colab_minutes: int, engine_set: str = "gpu",
-               now=time.time) -> tuple[dict, dict]:
+               now=time.time, kaggle_role: str = PREFER_BF16) -> tuple[dict, dict]:
     """Build the test, put its inputs up and push a fresh saved version of its notebook to Kaggle (each new run
     is a new version). (the test, the race's state)."""
     t = build(p, shot_id, engines, controls, work, release, minutes, engine_set)
@@ -409,7 +441,8 @@ def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[st
     state = {"test_id": t["test_id"], "shot": shot_id, "engines": engines, "controls": controls, "status": RACING,
              "started": started, "until": started + hours * 3600, "every_minutes": every,
              "kaggle_minutes": minutes, "colab_minutes": colab_minutes, "winner": None, "kaggle": "pushed",
-             "kaggle_seen": [], "colab_rounds": 0, "colab_last": "", "jobs": 0}
+             "kaggle_seen": [], "colab_rounds": 0, "colab_last": "", "jobs": 0, "kaggle_role": kaggle_role,
+             "fp16": None}
     try:
         kgc.push(t["kernel"], p.config[NAME].get("accelerator", DEFAULT_ACCELERATOR), minutes * 60)
     except KaggleError as e:                             # e.g. Kaggle's two GPU sessions are taken
@@ -423,14 +456,18 @@ def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[st
 def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end: float, sleep=time.sleep,
          now=time.time) -> tuple[str, dict | None]:
     """Race the test until a GPU runs it, the race's time is up, or this job's is.
-    colab: .attempt(t) -> (results or None, why), one round of GPU requests that runs the test if one is granted,
-    and .cap_seconds, how long such a run may take; or None for Kaggle alone.
+    colab: .attempt(t, time_left, fp16) -> (results or None, why), one round of GPU requests that runs the test
+    on the first GPU granted, and .cap_seconds, the shortest such run; or None for Kaggle alone.
     ("done", summary) or ("gave up", summary); ("continue", None): the next job carries on."""
     state.update(status=RACING, jobs=int(state.get("jobs", 0)) + 1)
+    role = state.get("kaggle_role") if colab is not None else FIRST_WINS
+    if role not in (PREFER_BF16, FIRST_WINS):
+        role = state["kaggle_role"] = PREFER_BF16
     every = float(state["every_minutes"]) * 60
     while True:
         slot = now()
         out_of_it = str(state.get("kaggle", "")).startswith("out:")
+        kaggle_runs = False
         if not out_of_it:
             st = str(kgc.status(t["ref"]))
             seen = state.setdefault("kaggle_seen", [])
@@ -441,15 +478,23 @@ def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end
             ran = Status.RUNNING in seen
             overdue = (st == Status.RUNNING and slot - float(state.setdefault("kaggle_running_since", slot))
                        > (float(state["kaggle_minutes"]) + 60) * 60)
-            if st == Status.RUNNING and not overdue:
-                state["winner"] = NAME
-            elif overdue or st == Status.COMPLETE or (ran and st in (Status.ERROR, Status.CANCELLED)):
-                state["winner"] = NAME
-                return _race_over(p, t, release, state, _kaggle_results(kgc, t, overdue), NAME, now)
+            finished = overdue or st == Status.COMPLETE or (ran and st in (Status.ERROR, Status.CANCELLED))
+            if finished:
+                res = _kaggle_results(kgc, t, overdue)
+                if role == FIRST_WINS or _clean(t, res):
+                    state["winner"] = NAME
+                    return _race_over(p, t, release, state, res, NAME, now)
+                _fp16_failed(p, t, release, state, res, NAME, now)     # bf16 GPUs alone from here
+                state["kaggle"] = f"out: {state['fp16']}"
+                out_of_it = True
             elif st in (Status.ERROR, Status.CANCELLED):  # gone before it ever ran: Colab carries on alone
                 state["kaggle"] = f"out: {st} before it ran"
                 out_of_it = True
-        if state.get("winner") == NAME:                  # Kaggle runs it: wait, and leave Colab alone
+            elif st == Status.RUNNING and not overdue:
+                kaggle_runs = True
+                if role == FIRST_WINS:
+                    state["winner"] = NAME
+        if state.get("winner") == NAME:                  # first-wins: Kaggle runs it; wait, and leave Colab alone
             if now() + KAGGLE_POLL_MINUTES * 60 > job_end:
                 _save(release, state, t["folder"], now)
                 return "continue", None
@@ -460,8 +505,13 @@ def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end
             return _race_over(p, t, release, state, {"error": f"no GPU to race on: Kaggle {state['kaggle']}"},
                               None, now, GAVE_UP)
         if colab is not None and now() + colab.cap_seconds < job_end:
-            results, why = colab.attempt(t)
+            fp16 = role == FIRST_WINS or (not state.get("fp16") and not kaggle_runs)
+            results, why = colab.attempt(t, job_end - now(), fp16=fp16)
             state["colab_rounds"] = int(state.get("colab_rounds", 0)) + 1
+            if (results is not None and role == PREFER_BF16 and results.get("precision") == "fp16"
+                    and not _clean(t, results)):
+                _fp16_failed(p, t, release, state, results, "t4", now)  # bf16 GPUs alone from here
+                why, results = f"the T4's fp16 run did not hold up ({state['fp16']}): bf16 GPUs only from here", None
             if results is not None:
                 state["winner"] = COLAB
                 return _race_over(p, t, release, state, results, COLAB, now)
@@ -490,11 +540,31 @@ def _kaggle_results(kgc, t: dict, overdue: bool = False) -> dict:
     except KaggleError as e:
         print(f"no output: {e}", flush=True)
     res = _results(out)
-    if res.get("batch_id") not in (None, t["test_id"]):
+    if res.get("batch_id") not in (None, t.get("batch_id", t["test_id"])):
         return {"error": f"Kaggle's output is another run's ({res.get('batch_id')}), not this test's"}
     if overdue:
         res.setdefault("error", "Kaggle still said running long after the notebook's time limit; what it kept")
     return res
+
+
+def _fp16_failed(p: Project, t: dict, release: Release, state: dict, res: dict, label: str, now) -> None:
+    """An fp16 run (Kaggle's, or a Colab T4's) that did not hold up, reported on its own (<test>-<label>-...: its
+    own folder and names, so a later bf16 run never mixes with it). The race goes on with bf16 GPUs alone."""
+    tk = {**t, "test_id": f"{t['test_id']}-{label}", "batch_id": t["test_id"], "folder": t["folder"] / label}
+    src = t["folder"] / "out"
+    if src.exists():                                     # its clips go with it; a later run starts clean
+        shutil.copytree(src, tk["folder"] / "out", dirs_exist_ok=True)
+        shutil.rmtree(src)
+    why = _why_not_clean(t, res)
+    seen = [f"kaggle: {' > '.join(state.get('kaggle_seen') or [])}", f"an fp16 run (a T4) that did not hold up: {why}"]
+    s = _report(p, tk, release, res, seen, (now() - float(state["started"])) / 60, NAME if label == NAME else COLAB)
+    ok = sum(1 for j in s["jobs"].values() if j["ok"])
+    state["fp16"] = f"failed on {label}: {why}"
+    state[f"{'t4' if label != NAME else 'kaggle'}_check"] = {"summary": f"{tk['test_id']}-summary.json", "ok": ok,
+                                                             "jobs": len(s["jobs"]), "why": why}
+    print(f"the {label} fp16 run did not hold up ({why}): {ok}/{len(s['jobs'])} clip(s); on {RELEASE} as "
+          f"{tk['test_id']}-*; bf16 GPUs only from here", flush=True)
+    _save(release, state, t["folder"], now)
 
 
 def _race_over(p: Project, t: dict, release: Release, state: dict, results: dict, backend: str | None, now,
@@ -503,7 +573,10 @@ def _race_over(p: Project, t: dict, release: Release, state: dict, results: dict
     seen = [f"kaggle: {' > '.join(state.get('kaggle_seen') or [str(state.get('kaggle'))])}",
             f"colab: {state.get('colab_rounds', 0)} round(s) of GPU requests"]
     s = _report(p, t, release, results, seen, (now() - float(state["started"])) / 60, backend or "both")
-    s["race"] = {k: state.get(k) for k in ("winner", "kaggle", "colab_rounds", "colab_last", "jobs")}
+    s["race"] = {k: state.get(k) for k in ("winner", "kaggle", "fp16", "kaggle_check", "t4_check", "colab_rounds",
+                                           "colab_last", "jobs")}
+    if backend is not None:
+        s["precision"] = results.get("precision") or ("fp16 (a T4)" if backend == NAME else "bf16")
     if backend == COLAB:
         s["where"] = "a Colab VM the race opened (finish-test --backend both)"
     elif backend is None:
@@ -524,18 +597,25 @@ def stop_race(release: Release, work: Path) -> dict | None:
 class ColabSide:
     """The race's Colab half: one round of GPU requests per attempt, the test run on the first GPU granted
     (colab runner.run_inputs: the same balance guards as a batch, the VM always stopped). The round asks
-    colab.finish_gpus in order (else colab.gpus): bf16 GPUs only, and "NAME:hm" is the high-RAM shape
-    (the A100's is its 80 GB card), billed at units_per_hour["NAME:hm"]."""
+    colab.finish_gpus in order (else colab.gpus): bf16 GPUs first, a T4 (fp16) last. "NAME:hm" is the
+    high-RAM shape (the A100's is its 80 GB card), billed at units_per_hour["NAME:hm"]; colab.finish_minutes
+    gives a GPU its own time limit (a T4 is slow), else the race's."""
 
-    NAMES = {"A100:hm": "A100 80GB"}
+    NAMES = {"A100:hm": "A100 80GB", "T4:hm": "T4"}
 
     def __init__(self, cli, cfg: dict, packages: list[str], minutes: float, work: Path):
         from ..colab import runner  # noqa: PLC0415
         self.runner, self.cli, self.cfg = runner, cli, cfg
         self.packages, self.minutes, self.work = packages, minutes, work
         self.gpus = list(cfg.get("finish_gpus") or cfg["gpus"])
-        self.cap_seconds = runner.wait_cap_seconds(cfg, minutes)
+        self.cap_seconds = min(self._cap(g) for g in self.gpus)   # the shortest run: is any try worth it now
         self.swept = False
+
+    def _minutes(self, spec: str) -> float:
+        return float((self.cfg.get("finish_minutes") or {}).get(spec, self.minutes))
+
+    def _cap(self, spec: str) -> float:
+        return self.runner.wait_cap_seconds(self.cfg, self._minutes(spec))
 
     def _cfg(self, spec: str) -> dict:
         base, _, shape = spec.partition(":")
@@ -543,22 +623,29 @@ class ColabSide:
         return {**self.cfg, "gpus": [base], "high_mem_gpus": [base] if shape == "hm" else [],
                 "units_per_hour": {**rates, base: float(rates.get(spec, rates.get(base, 6.0)))}}
 
-    def attempt(self, t: dict) -> tuple[dict | None, str]:
+    def attempt(self, t: dict, time_left: float = float("inf"), fp16: bool = True) -> tuple[dict | None, str]:
         if not self.swept:                               # a VM a lost race job left behind still bills
             self.runner.stop_gpu_vms(self.cli, why="left behind before this race job")
             self.swept = True
         why = []
         for spec in self.gpus:                           # one request per GPU (and shape), in order
+            if _fp16(spec) and not fp16:
+                continue
+            if self._cap(spec) > time_left:              # its run would outlast this job: the next job asks it
+                continue
             rj, w = self.runner.run_inputs(self.cli, self._cfg(spec), t["data"], t["test_id"], self.work / "colab",
-                                           self.packages, self.minutes)
+                                           self.packages, self._minutes(spec))
             if rj is not None:
                 rj["gpu"] = self.NAMES.get(spec, spec)
+                rj["precision"] = "fp16" if _fp16(spec) else "bf16"
                 res = rj.pop("_out", None)
+                out = t["folder"] / "out"
+                shutil.rmtree(out, ignore_errors=True)   # this run's clips alone
                 if res:                                  # where compare() looks for the clips
-                    shutil.copytree(res, t["folder"] / "out", dirs_exist_ok=True)
+                    shutil.copytree(res, out, dirs_exist_ok=True)
                 return rj, ""
             why.append(w if spec == spec.partition(":")[0] else f"{self.NAMES.get(spec, spec)}: {w}")
-        return None, "; ".join(why)
+        return None, "; ".join(why) or "no GPU's run fits what is left of this job"
 
 
 def _report(p: Project, t: dict, release: Release, results: dict, seen: list[str], minutes: float,
