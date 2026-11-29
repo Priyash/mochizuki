@@ -106,6 +106,9 @@ def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str]
     else:
         t, st = ft.start_race(p, kgc, rel, args.shot, engines, controls, work, args.minutes, args.every,
                               args.race_hours, args.colab_minutes)
+    gone = ft.take_down_kept(Release(rel.repo), t)
+    if gone:
+        print(f"taken down, superseded by this race: {', '.join(gone)}", flush=True)
     colab = ft.ColabSide(cb.ColabCLI(), cb.settings(p), list(WORKER_PACKAGES), float(st["colab_minutes"]), work)
     outcome, s = ft.race(p, kgc, colab, rel, t, st, job_end)
     print("\n".join(kgc.log[-4:]))
