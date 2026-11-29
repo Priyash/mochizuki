@@ -48,15 +48,16 @@ CREATE TABLE IF NOT EXISTS batches (
 
 MISSING = "missing from the download"   # the worker made it, but the file did not come back
 NOT_A_FAILURE = ("cut off", "stale inputs", "not reached", MISSING)   # notes that do not count against a shot
+WORKER_STOPPED = "the worker stopped"   # the machine killed the worker under a job (out of memory, say)
 
 
 def not_a_failure(note: str | None) -> bool:
-    """True for a job that never got a fair try: cut off, stale, not reached, or its engine
-    failed to load (a bug or a download problem, not a bad shot)."""
+    """True for a job that never got a fair try: cut off, stale, not reached, its engine
+    failed to load (a bug or a download problem, not a bad shot), or the machine stopped the worker."""
     note = note or ""
     return (note in NOT_A_FAILURE or (note.startswith("engine ") and "failed to load" in note)
-            or note.startswith("oom:") or "same device" in note or "CUDA" in note
-            or "came out blank or NaN" in note)
+            or note.startswith("oom:") or note.startswith(WORKER_STOPPED) or "same device" in note
+            or "CUDA" in note or "came out blank or NaN" in note)
 
 
 class BudgetExceeded(RuntimeError):

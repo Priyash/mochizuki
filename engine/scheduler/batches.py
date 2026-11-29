@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .. import steps
 from ..errors import BatchError, ProviderError
-from ..ledger import MISSING, Ledger
+from ..ledger import MISSING, WORKER_STOPPED, Ledger
 from ..project import Project
 from ..providers.base import WORKER, Provider, Status
 from ..stages import gpu_stages
@@ -161,6 +161,7 @@ def collect(p: Project, led: Ledger, provider: Provider, batch_id: str) -> dict:
     if results is None:
         results = {"jobs": {}, "error": f"no {RESULTS_FILE}"}
     stale = results.get("batch_id") not in (None, batch_id) or "stale" in str(results.get("error") or "")
+    died = not stale and st != Status.CANCELLED and results.get("finished") is False   # the machine killed it
     outdir = found[0].parent if found else work / DOWNLOAD_DIR
     made = failed = left = 0
     for job in led.batch_jobs(batch_id):
@@ -181,15 +182,35 @@ def collect(p: Project, led: Ledger, provider: Provider, batch_id: str) -> dict:
                        note=("oom: " if r.get("oom") else "") + str(r.get("error"))[:180])
             failed += 1
         else:
-            led.finish(job["key"], None, ok=False, note="stale inputs" if stale else "not reached")
+            why = "stale inputs" if stale else no_result(results, job["key"], died)
+            led.finish(job["key"], None, ok=False, note=why)
             left += 1
+    error = results.get("error") or (f"{WORKER_STOPPED} before it finished" if died else None)
     elapsed = results.get("elapsed")
     led.set_batch(batch_id, status="done" if st == Status.COMPLETE else "failed", finished_at=time.time(),
                   gpu_seconds=results.get("vm_seconds") if results.get("vm_seconds") is not None
                   else (elapsed + 300) if elapsed else None,           # + pip install before the worker
-                  note=(results.get("error") or st)[:200] if (results.get("error") or st != Status.COMPLETE) else None)
+                  note=(error or st)[:200] if (error or st != Status.COMPLETE) else None)
     return {"batch": batch_id, "backend": b["backend"], "status": st, "made": made, "failed": failed,
-            "not_reached": left, "stale": stale, "error": results.get("error")}
+            "not_reached": left, "stale": stale, "error": error}
+
+
+def no_result(results: dict, key: str, died: bool) -> str:
+    """Why a job came back with no result: not reached (no fair try: the run's time ran out first). Unless the
+    machine killed the worker (its results say finished: false): then the jobs whose engine it was loading, the
+    job it was running, or every job of a run that made nothing, have a machine failure. That doesn't count
+    against the shot either, but two such batches in a row rest the stage (loop.engine_broken) rather than
+    paying for the same failure again."""
+    if not died:
+        return "not reached"
+    loading = results.get("loading") or {}
+    if key in loading.get("jobs", ()):
+        return f"engine {loading.get('engine')} failed to load: {WORKER_STOPPED} while loading it (out of memory?)"
+    if key == results.get("running"):
+        return f"{WORKER_STOPPED} during this job (killed by the machine, or the run's time limit)"
+    if not results.get("jobs"):
+        return f"{WORKER_STOPPED} before any job was done: {str(results.get('error') or 'nothing saved')[:150]}"
+    return "not reached"
 
 
 def cancel_run(p: Project, provider: Provider, batch) -> tuple[bool, str]:

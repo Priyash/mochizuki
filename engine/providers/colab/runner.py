@@ -353,9 +353,9 @@ def take_one(rel: Release, work: Path, cli: ColabCLI, cfg: dict, packages: list[
         if rj:                                     # the run's log tail stays out of "error", where a word
             rj["runner_error"] = r["error"][:1500]  # like "stale" would make the producer drop every output
             rj["error"] = rj.get("error") or "colab: the run did not finish; the outputs it made were kept"
-    if rj is None:
+    if rj is None:                                 # a VM ran it, and the worker saved nothing: a machine failure
         why = r.get("error") or "the worker wrote no results"
-        rj, base = {"batch_id": batch_id, "jobs": {}, "error": f"colab: {why}"[:1500]}, d / "out"
+        rj, base = {"batch_id": batch_id, "jobs": {}, "error": f"colab: {why}"[:1500], "finished": False}, d / "out"
     assert base is not None                       # set with the results, or just above
     rj.update(usage)
     (base / "results.json").write_text(json.dumps(rj))
