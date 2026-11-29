@@ -292,6 +292,28 @@ def test_weekly_gpu_cap_stops_new_batches(proj):
         sched.build(proj, led, "keyframes", 1, provider=LocalKaggle(proj.media), engine_set="stub")
 
 
+def test_a_kaggle_session_stops_just_past_the_time_its_batch_was_given(proj):
+    """The notebook's hard stop follows the batch's own budget: with 2.5 h of the week left, a job that hangs
+    stops about 3 h in, not at the 10.5 h a full session gets, hours past weekly_gpu_hours."""
+    led, ex = sync(proj)
+    board(proj, led, ex)
+    led.create_batch("old", "video", 1, 25.5 * 3600)
+    led.set_batch("old", status="done", submitted_at=week_start() + 60)    # 2.5 h of the 28 h week left
+    stops = []
+
+    class Timed(LocalKaggle):
+        def push(self, folder, accelerator, timeout_s):
+            stops.append(timeout_s)
+            return super().push(folder, accelerator, timeout_s)
+    kaggle = Timed(proj.media)
+    r = sched.tick(proj, led, kaggle, 1, engine_set="stub")
+    assert r["action"] == sched.Action.BUILT_AND_SUBMITTED, r
+    manifest = json.loads((proj.media / "batches" / r["batch"] / "dataset" / "manifest.json").read_text())
+    assert manifest["deadline_seconds"] + kaggle.deadline_margin_s == 2.5 * 3600    # its budget and setup
+    assert stops == [3 * 3600]                                                       # and half an hour's grace
+    assert kaggle.run_timeout(proj, 10 * 3600) == 10.5 * 3600                        # a full session's, as before
+
+
 def test_paid_routed_shots_are_left_out_of_kaggle_batches(tmp_path):
     proj = copy_project(tmp_path, csv_edit=lambda t: replace_row(t, "1-04", "Wan 2.2 14B", "Kling 4"))
     led, ex = sync(proj)

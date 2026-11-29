@@ -82,9 +82,10 @@ class Provider(ABC):
     def accelerator_for(self, p) -> str:
         return self.accelerator
 
-    def run_timeout(self, p, est_seconds: float) -> int:
-        """The run's hard stop: just past its own budget, so it cannot overspend."""
-        return int(est_seconds + RUN_GRACE_S)
+    def run_timeout(self, p, given_s: float) -> int:
+        """The run's hard stop: just past the time its batch was given (scheduler.batches.allowance), so a job
+        that hangs cannot overspend it."""
+        return int(given_s + RUN_GRACE_S)
 
     def queue_patience_s(self, p) -> float | None:
         """How long a batch may sit in this provider's queue before it is handed to another (None: forever)."""

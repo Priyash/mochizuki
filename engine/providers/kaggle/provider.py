@@ -129,8 +129,10 @@ class KaggleProvider(Provider):
     def accelerator_for(self, p) -> str:
         return settings(p).get("accelerator", DEFAULT_ACCELERATOR)
 
-    def run_timeout(self, p, est_seconds: float) -> int:
-        return int(min(SESSION_LIMIT_S, settings(p).get("session_hours", 10) * 3600 + SESSION_GRACE_S))
+    def run_timeout(self, p, given_s: float) -> int:
+        """Just past the time the batch was given: a full session when the week has room, less near its end, so
+        a job that hangs stops there and not at Kaggle's 12 h, past weekly_gpu_hours."""
+        return int(min(SESSION_LIMIT_S, given_s + SESSION_GRACE_S))
 
     def queue_patience_s(self, p) -> float | None:
         return settings(p).get("max_queue_hours", 3) * 3600

@@ -129,10 +129,21 @@ def submit(p: Project, led: Ledger, provider: Provider, batch_id: str) -> dict:
                             f"batch needs ~{b['est_seconds'] / 3600:.1f} h")
     provider.publish_dataset(work / DATASET_DIR, dataset_ref, batch_id)
     provider.wait_dataset_ready(dataset_ref)
-    handle = provider.push(work / KERNEL_DIR, provider.accelerator_for(p), provider.run_timeout(p, b["est_seconds"]))
+    handle = provider.push(work / KERNEL_DIR, provider.accelerator_for(p),
+                           provider.run_timeout(p, allowance(work, b["est_seconds"], provider)))
     led.set_batch(batch_id, status="submitted", submitted_at=time.time(),
                   handle=handle if isinstance(handle, str) else None)
     return {"batch": batch_id, "backend": b["backend"], "submitted": True}
+
+
+def allowance(work: Path, est_seconds: float, provider: Provider) -> float:
+    """The time a packed batch was given: its budget and setup, which the worker's own deadline (in its
+    manifest) ends just before. Its run's hard stop goes just past it (Provider.run_timeout)."""
+    try:
+        m = json.loads((work / DATASET_DIR / MANIFEST_FILE).read_text(encoding="utf-8"))
+        return max(est_seconds, float(m["deadline_seconds"]) + provider.deadline_margin_s)
+    except (OSError, ValueError, KeyError):
+        return est_seconds
 
 
 def collect(p: Project, led: Ledger, provider: Provider, batch_id: str) -> dict:

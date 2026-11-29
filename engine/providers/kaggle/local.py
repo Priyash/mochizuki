@@ -53,8 +53,8 @@ class LocalKaggle(KaggleProvider):
     def accelerator_for(self, p) -> str:
         return super().accelerator_for(p) if self._is_kaggle else Provider.accelerator_for(self, p)
 
-    def run_timeout(self, p, est_seconds: float) -> int:
-        return super().run_timeout(p, est_seconds) if self._is_kaggle else Provider.run_timeout(self, p, est_seconds)
+    def run_timeout(self, p, given_s: float) -> int:
+        return super().run_timeout(p, given_s) if self._is_kaggle else Provider.run_timeout(self, p, given_s)
 
     def account_check(self) -> dict | None:
         return None
