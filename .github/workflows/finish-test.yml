@@ -106,9 +106,11 @@ jobs:
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.mp4
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.depth.mp4
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.lines.mp4
-          key: finish-test-render-${{ inputs.shot }}-${{ inputs.size }}-${{ env.GUIDES }}-${{ hashFiles('films/*/style_bible/*.json', 'films/*/shots.csv', 'films/*/config.json', 'engine/cgi/**', 'engine/audio/**') }}
-          # an older render of the same shot, size and guides is still the right picture beside a resumed or
-          # collected test's finishes (a new test with no exact match renders again)
+          key: finish-test-render-${{ inputs.shot }}-${{ inputs.size }}-${{ env.GUIDES }}-${{ hashFiles('films/*/style_bible/*.json', 'films/*/shots.csv', 'films/*/config.json', 'engine/cgi/**', 'engine/audio/**', '!**/__pycache__/**') }}
+          # Never the bytecode `python -m engine where` has just written: it differs on every run, and with it in
+          # the key no render was ever found again. An older render of the same shot, size and guides is still
+          # the right picture beside a resumed or collected test's finishes (a new test with no exact match
+          # renders again).
           restore-keys: finish-test-render-${{ inputs.shot }}-${{ inputs.size }}-${{ env.GUIDES }}-
       - name: Kokoro (CPU, Python 3.12) for the shot's voice
         if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == '' && inputs.resume == ''

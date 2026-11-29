@@ -696,3 +696,21 @@ def test_kaggle_output_from_another_run_is_never_taken_as_the_tests(tmp_path):
             (dest / "results.json").write_text(json.dumps({"batch_id": "ft-1-05-older", "jobs": {"k": {"ok": True}}}))
     r = ft._kaggle_results(Other(), {"folder": tmp_path, "ref": "u/n", "test_id": "ft-1-05-new"})
     assert "another run's (ft-1-05-older)" in r["error"] and not r.get("jobs")
+
+
+def test_a_race_takes_down_a_kept_colab_test_of_its_shot_and_nothing_else(tmp_path):
+    from test_mac import FakeRelease
+
+    from engine.providers.kaggle import finish_test as ft
+    from engine.providers.release import Release
+    fb = FakeRelease(tmp_path / "batches")
+    for name in ("colab-ft-1-05-20261128-212507.tar.gz", "colab-ft-1-05-20261128-212507.claim.json",
+                 "colab-ft-1-05-20261128-212507.progress.json", "colab-ft-1-05-20261127-101010.results.tar.gz",
+                 "colab-ft-2-01-20261128-111111.tar.gz", "colab-b20261129-000000-abcd.tar.gz"):
+        (tmp_path / name).write_text("x")
+        fb.gh(["release", "upload", "batches", str(tmp_path / name)])
+    gone = ft.take_down_kept(Release("o/r", gh=fb.gh), {"shot": "1-05", "test_id": "ft-1-05-20261129-050000"})
+    assert gone == ["colab-ft-1-05-20261128-212507.claim.json", "colab-ft-1-05-20261128-212507.progress.json",
+                    "colab-ft-1-05-20261128-212507.tar.gz"]
+    assert sorted(fb.names()) == ["colab-b20261129-000000-abcd.tar.gz", "colab-ft-1-05-20261127-101010.results.tar.gz",
+                                  "colab-ft-2-01-20261128-111111.tar.gz"]       # other shots and the film's own stay

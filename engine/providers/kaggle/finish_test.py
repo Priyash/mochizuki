@@ -385,6 +385,18 @@ def _save(release: Release, state: dict, folder: Path, now=time.time) -> None:
         print(f"could not save the race's state: {e}", flush=True)
 
 
+def take_down_kept(batches: Release, t: dict) -> list[str]:
+    """A race supersedes any kept Colab test of the same shot still posted for the Colab runner: its inputs,
+    claim and heartbeat go, so no runner spends units on it later (results a runner brought back stay)."""
+    a = batches.assets()
+    prefix = f"{COLAB}-ft-{t['shot']}-"
+    gone = [n for n in sorted(a)
+            if n.startswith(prefix) and t["test_id"] not in n and not n.endswith(".results.tar.gz")]
+    for n in gone:
+        batches.delete(n)
+    return gone
+
+
 def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[str], controls: list[str], work: Path,
                minutes: int, every: float, hours: float, colab_minutes: int, engine_set: str = "gpu",
                now=time.time) -> tuple[dict, dict]:
