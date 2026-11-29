@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -908,6 +909,27 @@ def test_the_worker_says_what_it_was_doing_when_the_machine_kills_it(tmp_path, m
     assert r["finished"] is True and "loading" not in r and "running" not in r
     assert all(j["ok"] for j in r["jobs"].values())
     assert r == json.loads((tmp_path / "out2" / "results.json").read_text())
+
+
+def test_an_upscaler_that_cannot_load_is_the_engines_failure_not_every_shots(tmp_path, monkeypatch):
+    """The upscale models load with the engine. Weights that won't download, or spandrel missing (here), are
+    one engine failure, which doesn't count against the shots, instead of a failure of every job in the batch,
+    which after two batches would leave every shot's 4K waiting for a person."""
+    from engine.ledger import not_a_failure
+    w = load_worker()
+    monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))   # the GPU's torch, never reached
+    monkeypatch.setitem(sys.modules, "spandrel", None)                     # an import that fails
+    data = tmp_path / "in"
+    data.mkdir()
+    jobs = [{"key": f"4k-1-0{i}", "kind": "upscale", "shot_id": f"1-0{i}", "media": media, "source": "x"}
+            for i, media in ((2, "image"), (3, "video"))]
+    engines = json.loads((FILM / CONFIG_FILE).read_text())["engines"]
+    (data / "manifest.json").write_text(json.dumps({"batch_id": "b4k", "engines": engines, "jobs": jobs}))
+    r = w.run(data / "manifest.json", data, tmp_path / "out", "gpu")
+    assert "spandrel" in r["groups"]["upscale"]["load_error"]
+    errors = [j["error"] for j in r["jobs"].values()]
+    assert len(errors) == 2 and all(e.startswith("engine upscale failed to load") for e in errors), errors
+    assert all(not_a_failure(e) for e in errors)
 
 
 class _KilledWhileLoading(LocalKaggle):

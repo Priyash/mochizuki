@@ -722,14 +722,23 @@ class Upscale4K:
     """Upscale, then an exact cover-resize and centre crop to 3840x2160.
 
     Takes use a video-stable model so frames do not flicker; stills use a sharper
-    still-image model. Each is loaded the first time it is needed.
+    still-image model. The batch's models (`media`) load with the engine: weights that won't
+    download, or spandrel missing, are the engine's failure, which does not count against the
+    shots, and not a failure of every job in turn.
     """
 
-    def __init__(self, cfg: dict, dtype_name: str):
+    def __init__(self, cfg: dict, dtype_name: str, media: tuple[str, ...] = ()):
         import torch  # noqa: PLC0415
         self.cfg, self.torch, self.dtype_name = cfg, torch, dtype_name
         self.models: dict[str, tuple] = {}
         self.model, self.half = None, False
+        for kind in media:
+            self._load(kind)
+        if media:                                          # what run() needs, so a missing one fails here too
+            import numpy  # noqa: F401, PLC0415
+            from PIL import Image  # noqa: F401, PLC0415
+            if "video" in media:
+                import imageio_ffmpeg  # noqa: F401, PLC0415
 
     def _load(self, media: str):
         if media in self.models:
@@ -832,7 +841,7 @@ def _video(cfg: dict, dtype: str, jobs: list[dict], engines: dict):
 
 
 def _upscale(cfg: dict, dtype: str, jobs: list[dict], engines: dict):
-    return Upscale4K(cfg, dtype)
+    return Upscale4K(cfg, dtype, tuple(sorted({j["media"] for j in jobs})))
 
 
 def _finish(cfg: dict, dtype: str, jobs: list[dict], engines: dict):
