@@ -428,11 +428,26 @@ def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[st
 def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end: float, sleep=time.sleep,
          now=time.time) -> tuple[str, dict | None]:
     """Race the test until a GPU runs it, the race's time is up, or this job's is.
-    colab: .attempt(t) -> (results or None, why), one round of GPU requests that runs the test if one is granted,
-    and .cap_seconds, how long such a run may take; or None for Kaggle alone.
+    colab: .attempt(t, fits, stop) -> (results or None, why), one round of GPU requests that runs the test if one
+    is granted (fits: a run would still end inside this job; stop: Kaggle has started the test), and
+    .cap_seconds, how long such a run may take; or None for Kaggle alone.
     ("done", summary) or ("gave up", summary); ("continue", None): the next job carries on."""
     state.update(status=RACING, jobs=int(state.get("jobs", 0)) + 1)
     every = float(state["every_minutes"]) * 60
+    took: dict[str, str | None] = {"by": None}
+
+    def kaggle_took_it() -> bool:
+        """Asked between Colab's GPU requests: once Kaggle runs the test, Colab is asked no more."""
+        if str(state.get("kaggle", "")).startswith("out:"):
+            return False
+        st = str(kgc.status(t["ref"]))
+        took["by"] = NAME if st in (Status.RUNNING, Status.COMPLETE) else None
+        return took["by"] is not None
+
+    def run_fits() -> bool:
+        """A run granted now would still end inside this GitHub job (each refused request takes its time)."""
+        return colab is not None and now() + colab.cap_seconds < job_end
+
     while True:
         slot = now()
         out_of_it = str(state.get("kaggle", "")).startswith("out:")
@@ -469,8 +484,9 @@ def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end
         if out_of_it and colab is None:
             return _race_over(p, t, release, state, {"error": f"no GPU to race on: Kaggle {state['kaggle']}"},
                               None, now, GAVE_UP, sleep=sleep)
-        if colab is not None and now() + colab.cap_seconds < job_end:
-            results, why = colab.attempt(t)
+        if colab is not None and run_fits():
+            took["by"] = None
+            results, why = colab.attempt(t, fits=run_fits, stop=None if out_of_it else kaggle_took_it)
             state["colab_rounds"] = int(state.get("colab_rounds", 0)) + 1
             if results is not None:
                 state["winner"] = COLAB
@@ -478,6 +494,8 @@ def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end
             state["colab_last"] = why[-400:]
             print(f"{(now() - state['started']) / 3600:5.1f} h  Colab round {state['colab_rounds']}: {why[-300:]}",
                   flush=True)
+            if took["by"] == NAME:                       # Kaggle started it mid-round: it wins, at once
+                continue
         if now() > float(state["until"]):
             hours = (now() - state["started"]) / 3600
             return _race_over(p, t, release, state,
@@ -559,12 +577,22 @@ class ColabSide:
         return {**self.cfg, "gpus": [base], "high_mem_gpus": [base] if shape == "hm" else [],
                 "units_per_hour": {**rates, base: float(rates.get(spec, rates.get(base, 6.0)))}}
 
-    def attempt(self, t: dict) -> tuple[dict | None, str]:
+    def attempt(self, t: dict, fits=None, stop=None) -> tuple[dict | None, str]:
+        """One round: each GPU asked once, in order, the test run on the first one granted. Before each request,
+        `fits()`: a run granted now still ends inside the GitHub job (a refused request can take minutes, so the
+        round's start is not enough); before each after the first, `stop()`: Kaggle has started the test, and
+        Colab is asked no more."""
         if not self.swept:                               # a VM a lost race job left behind still bills
             self.runner.stop_gpu_vms(self.cli, why="left behind before this race job")
             self.swept = True
         why = []
-        for spec in self.gpus:                           # one request per GPU (and shape), in order
+        for i, spec in enumerate(self.gpus):             # one request per GPU (and shape), in order
+            if fits is not None and not fits():
+                why.append("no time left in this job for a run")
+                break
+            if i and stop is not None and stop():
+                why.append("Kaggle started the test")
+                break
             rj, w = self.runner.run_inputs(self.cli, self._cfg(spec), t["data"], t["test_id"], self.work / "colab",
                                            self.packages, self.minutes)
             if rj is not None:

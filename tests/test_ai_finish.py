@@ -709,6 +709,50 @@ def test_a_race_ends_when_kaggle_is_overdue_even_if_its_status_turns_unknown(tmp
     assert len(asks) == 2 * len(colab.gpus)               # at 0 and 30 min; never once Kaggle had started it
 
 
+def _slow_requests(vm, clock, seconds):
+    """Every GPU request Colab refuses takes `seconds` on the race's clock (the fake refuses at once)."""
+    real = vm.run
+
+    def run(args, timeout=None):
+        code, out = real(args, timeout)
+        if args[0] == "new" and code != 0:
+            clock.sleep(seconds)
+        return code, out
+    vm.run = run
+
+
+@needs_ffmpeg
+def test_a_colab_round_stops_asking_once_kaggle_has_started_the_test(tmp_path):
+    """Kaggle is looked at again before each of a round's GPU requests: once it runs the test, the round stops,
+    so Colab never runs it beside Kaggle (the G4, last in the round, would have been granted)."""
+    pytest.importorskip("PIL")
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, kaggle_starts_at=10 * 60, grant=("G4",))
+    _slow_requests(vm, clock, 20 * 60)
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep,
+                         now=clock.time)
+    assert outcome == "done" and s["backend"] == "kaggle", s
+    asks = [c[c.index("--gpu") + 1] for c in vm.calls if c[0] == "new"]
+    assert asks == [colab.gpus[0]], asks                  # the first request only: by the next, Kaggle had it
+    assert vm.vms == {} and ft.race_state(rel, tmp_path / "look")["winner"] == "kaggle"
+
+
+@needs_ffmpeg
+def test_a_colab_round_stops_asking_when_a_run_would_outlast_the_job(tmp_path):
+    """A round may start with a run's time left in the job, but each refused request uses some of it: before
+    each, a run must still fit, or the next job asks (a job cut off mid-run loses the units it spent)."""
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, grant=("L4",))
+    _slow_requests(vm, clock, 30 * 60)
+    job_end = clock.time() + colab.cap_seconds + 20 * 60   # room for one run, and 20 minutes more
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, job_end, sleep=clock.sleep, now=clock.time)
+    assert (outcome, s) == ("continue", None)
+    asks = [c[c.index("--gpu") + 1] for c in vm.calls if c[0] == "new"]
+    assert asks == [colab.gpus[0]], asks                  # the L4 would have been granted too late
+    saved = ft.race_state(rel, tmp_path / "look")
+    assert saved["status"] == ft.RACING and "no time left in this job" in saved["colab_last"], saved
+
+
 @needs_ffmpeg
 def test_a_race_with_no_gpu_carries_on_in_the_next_job_and_gives_up_when_its_time_is_up(tmp_path):
     from engine.providers.kaggle import finish_test as ft
