@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -290,6 +291,28 @@ def test_weekly_gpu_cap_stops_new_batches(proj):
     led.set_batch("old", status="done", submitted_at=week_start() + 60)
     with pytest.raises(BudgetUsedUp, match="used up"):
         sched.build(proj, led, "keyframes", 1, provider=LocalKaggle(proj.media), engine_set="stub")
+
+
+def test_a_kaggle_session_stops_just_past_the_time_its_batch_was_given(proj):
+    """The notebook's hard stop follows the batch's own budget: with 2.5 h of the week left, a job that hangs
+    stops about 3 h in, not at the 10.5 h a full session gets, hours past weekly_gpu_hours."""
+    led, ex = sync(proj)
+    board(proj, led, ex)
+    led.create_batch("old", "video", 1, 25.5 * 3600)
+    led.set_batch("old", status="done", submitted_at=week_start() + 60)    # 2.5 h of the 28 h week left
+    stops = []
+
+    class Timed(LocalKaggle):
+        def push(self, folder, accelerator, timeout_s):
+            stops.append(timeout_s)
+            return super().push(folder, accelerator, timeout_s)
+    kaggle = Timed(proj.media)
+    r = sched.tick(proj, led, kaggle, 1, engine_set="stub")
+    assert r["action"] == sched.Action.BUILT_AND_SUBMITTED, r
+    manifest = json.loads((proj.media / "batches" / r["batch"] / "dataset" / "manifest.json").read_text())
+    assert manifest["deadline_seconds"] + kaggle.deadline_margin_s == 2.5 * 3600    # its budget and setup
+    assert stops == [3 * 3600]                                                       # and half an hour's grace
+    assert kaggle.run_timeout(proj, 10 * 3600) == 10.5 * 3600                        # a full session's, as before
 
 
 def test_paid_routed_shots_are_left_out_of_kaggle_batches(tmp_path):
@@ -855,6 +878,111 @@ def test_engine_load_failures_do_not_use_up_a_shot_and_stop_after_two_batches(tm
     assert "made nothing in the last 2 kaggle batches" in sched.engine_broken(led, "kaggle", "refs")
     monkeypatch.setattr(loop, "code_time", lambda: time.time() + 1)
     assert sched.engine_broken(led, "kaggle", "refs") is None      # a new commit gets a fresh try
+
+
+def test_the_worker_says_what_it_was_doing_when_the_machine_kills_it(tmp_path, monkeypatch):
+    """results.json is saved from the start, kept current while a model loads or a job runs, and says finished
+    only at the end: a worker the machine kills (out of memory) still says what it was doing, and how long."""
+    w = load_worker()
+    monkeypatch.setattr(w, "HEARTBEAT_S", 0.05)
+    data = tmp_path / "in"
+    data.mkdir()
+    jobs = [{"key": f"ref-style.ref{i}", "kind": "ref", "prompt": "a bowl", "shot_id": "ref-style"} for i in range(2)]
+    (data / "manifest.json").write_text(json.dumps({"batch_id": "b1", "engines": {}, "jobs": jobs}))
+
+    def killed(*args):
+        time.sleep(0.3)
+        raise SystemExit(137)          # the machine's kill: nothing the worker can catch, nothing saved after it
+    monkeypatch.setattr(w, "build_engine", killed)
+    with pytest.raises(SystemExit):
+        w.run(data / "manifest.json", data, tmp_path / "out", "stub")
+    r = json.loads((tmp_path / "out" / "results.json").read_text())
+    assert r["finished"] is False and r["jobs"] == {}
+    assert r["loading"] == {"engine": "refs", "jobs": ["ref-style.ref0", "ref-style.ref1"]}
+    assert r["elapsed"] >= 0.2                             # the heartbeat kept it current while the model loaded
+
+    class Quick:
+        def run(self, job, inputs, target):
+            target.write_bytes(b"png")
+    monkeypatch.setattr(w, "build_engine", lambda *args: Quick())
+    r = w.run(data / "manifest.json", data, tmp_path / "out2", "stub")
+    assert r["finished"] is True and "loading" not in r and "running" not in r
+    assert all(j["ok"] for j in r["jobs"].values())
+    assert r == json.loads((tmp_path / "out2" / "results.json").read_text())
+
+
+def test_an_upscaler_that_cannot_load_is_the_engines_failure_not_every_shots(tmp_path, monkeypatch):
+    """The upscale models load with the engine. Weights that won't download, or spandrel missing (here), are
+    one engine failure, which doesn't count against the shots, instead of a failure of every job in the batch,
+    which after two batches would leave every shot's 4K waiting for a person."""
+    from engine.ledger import not_a_failure
+    w = load_worker()
+    monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))   # the GPU's torch, never reached
+    monkeypatch.setitem(sys.modules, "spandrel", None)                     # an import that fails
+    data = tmp_path / "in"
+    data.mkdir()
+    jobs = [{"key": f"4k-1-0{i}", "kind": "upscale", "shot_id": f"1-0{i}", "media": media, "source": "x"}
+            for i, media in ((2, "image"), (3, "video"))]
+    engines = json.loads((FILM / CONFIG_FILE).read_text())["engines"]
+    (data / "manifest.json").write_text(json.dumps({"batch_id": "b4k", "engines": engines, "jobs": jobs}))
+    r = w.run(data / "manifest.json", data, tmp_path / "out", "gpu")
+    assert "spandrel" in r["groups"]["upscale"]["load_error"]
+    errors = [j["error"] for j in r["jobs"].values()]
+    assert len(errors) == 2 and all(e.startswith("engine upscale failed to load") for e in errors), errors
+    assert all(not_a_failure(e) for e in errors)
+
+
+class _KilledWhileLoading(LocalKaggle):
+    """Kaggle whose machine kills the worker while it loads its engine: all that comes back is the results.json
+    the worker saved as the load began, kept current by its heartbeat for two minutes."""
+
+    def push(self, folder, accelerator, timeout_s):
+        from engine.providers.base import Status
+        meta = json.loads((folder / "kernel-metadata.json").read_text())
+        m = json.loads((self.datasets[meta["dataset_sources"][0]] / "manifest.json").read_text())
+        out = self.root / "killed" / m["batch_id"] / "out"
+        out.mkdir(parents=True)
+        (out / "results.json").write_text(json.dumps({
+            "batch_id": m["batch_id"], "jobs": {}, "groups": {}, "error": None, "finished": False, "elapsed": 120.0,
+            "loading": {"engine": "Wan 2.2 14B", "jobs": [j["key"] for j in m["jobs"]]}}))
+        self.runs[meta["id"]], self.outputs[meta["id"]] = Status.COMPLETE, out
+        return meta["id"]
+
+
+def test_a_worker_killed_while_loading_rests_the_stage_after_two_batches(proj, monkeypatch):
+    """The machine killed the worker as it loaded its first engine (out of memory: the likely way a first 14B
+    run fails), so no job has a result. Not the shots' fault, and two such batches in a row rest the stage:
+    not a new batch every run, each charged against the week (Kaggle) or paying for a VM (Colab)."""
+    monkeypatch.setattr(loop, "code_time", lambda: 0.0)
+    led, ex = sync(proj)
+    board(proj, led, ex)
+    kaggle = _KilledWhileLoading(proj.media)
+    acts = [sched.tick(proj, led, kaggle, 1, engine_set="stub") for _ in range(6)]
+    made = led.db.execute("SELECT * FROM batches ORDER BY created_at").fetchall()
+    assert len(made) == 2 and acts[-1]["action"] == sched.Action.RESTING, [a["action"] for a in acts]
+    assert "made nothing in the last 2 kaggle batches" in acts[-1]["reason"]
+    notes = {j["note"] for b in made for j in led.batch_jobs(b["id"])}
+    assert notes == {"engine Wan 2.2 14B failed to load: the worker stopped while loading it (out of memory?)"}
+    assert all(b["gpu_seconds"] == 420 for b in made)      # what it ran (120 s, and the setup), not its estimate
+    hero = next(s for s in proj.chapter(1) if s.type == "Hero")
+    assert led.failures(hero.id, "take") == 0
+
+
+def test_kaggles_notebook_says_so_when_the_worker_saved_nothing(tmp_path):
+    """The notebook (BOOTSTRAP) leaves results that say the worker never finished when it saved nothing: it
+    never started (here, its inputs were not mounted), or the machine killed it at once."""
+    from engine.providers.kaggle import provider as kp
+    script = kp.BOOTSTRAP.format(batch_id="b2", engine_set="stub", packages="'x'")
+    compile(script, "bootstrap.py", "exec")
+    script = script.replace("/kaggle/working", str(tmp_path / "working")).replace("/kaggle/input",
+                                                                                    str(tmp_path / "input"))
+    (tmp_path / "input").mkdir()
+    (tmp_path / "bootstrap.py").write_text(script.replace('"/tmp/in"', repr(str(tmp_path / "unzipped"))))
+    r = subprocess.run([sys.executable, str(tmp_path / "bootstrap.py")], capture_output=True, text=True)
+    assert r.returncode != 0 and "manifest.json not found" in r.stderr
+    res = json.loads((tmp_path / "working" / "out" / "results.json").read_text())
+    assert res["batch_id"] == "b2" and res["finished"] is False and res["jobs"] == {}
+    assert batches.no_result(res, "any-job", True).startswith("the worker stopped before any job was done")
 
 
 def test_ci_step_runs_from_the_command_line(tmp_path):

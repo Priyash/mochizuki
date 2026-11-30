@@ -361,6 +361,8 @@ def collect(p: Project, release: Release, batches: Release, test_id: str, work: 
 RACE = "race.json"
 RACING, DONE, GAVE_UP, STOPPED = "racing", "done", "gave up", "stopped"
 KAGGLE_POLL_MINUTES = 5          # once Kaggle runs the test, how often to look
+FINAL_SAVE_TRIES = 3             # the state that ends a race is worth a second and third try ...
+FINAL_SAVE_WAIT_S = 30           # ... this long apart (then twice as long)
 
 
 def race_state(release: Release, work: Path) -> dict | None:
@@ -374,7 +376,8 @@ def race_state(release: Release, work: Path) -> dict | None:
     return json.loads(f.read_text(encoding="utf-8"))
 
 
-def _save(release: Release, state: dict, folder: Path, now=time.time) -> None:
+def _save(release: Release, state: dict, folder: Path, now=time.time) -> bool:
+    """The race's state onto the release. False if GitHub would not take it (the next save tries again)."""
     state["updated"] = now()
     f = folder / RACE
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -383,6 +386,8 @@ def _save(release: Release, state: dict, folder: Path, now=time.time) -> None:
         release.upload(f)
     except Exception as e:  # noqa: BLE001 - the next save tries again
         print(f"could not save the race's state: {e}", flush=True)
+        return False
+    return True
 
 
 def take_down_kept(batches: Release, t: dict) -> list[str]:
@@ -423,11 +428,26 @@ def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[st
 def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end: float, sleep=time.sleep,
          now=time.time) -> tuple[str, dict | None]:
     """Race the test until a GPU runs it, the race's time is up, or this job's is.
-    colab: .attempt(t) -> (results or None, why), one round of GPU requests that runs the test if one is granted,
-    and .cap_seconds, how long such a run may take; or None for Kaggle alone.
+    colab: .attempt(t, fits, stop) -> (results or None, why), one round of GPU requests that runs the test if one
+    is granted (fits: a run would still end inside this job; stop: Kaggle has started the test), and
+    .cap_seconds, how long such a run may take; or None for Kaggle alone.
     ("done", summary) or ("gave up", summary); ("continue", None): the next job carries on."""
     state.update(status=RACING, jobs=int(state.get("jobs", 0)) + 1)
     every = float(state["every_minutes"]) * 60
+    took: dict[str, str | None] = {"by": None}
+
+    def kaggle_took_it() -> bool:
+        """Asked between Colab's GPU requests: once Kaggle runs the test, Colab is asked no more."""
+        if str(state.get("kaggle", "")).startswith("out:"):
+            return False
+        st = str(kgc.status(t["ref"]))
+        took["by"] = NAME if st in (Status.RUNNING, Status.COMPLETE) else None
+        return took["by"] is not None
+
+    def run_fits() -> bool:
+        """A run granted now would still end inside this GitHub job (each refused request takes its time)."""
+        return colab is not None and now() + colab.cap_seconds < job_end
+
     while True:
         slot = now()
         out_of_it = str(state.get("kaggle", "")).startswith("out:")
@@ -439,13 +459,18 @@ def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end
                 print(f"{(slot - state['started']) / 3600:5.1f} h  Kaggle: {st}", flush=True)
             state["kaggle"] = st
             ran = Status.RUNNING in seen
-            overdue = (st == Status.RUNNING and slot - float(state.setdefault("kaggle_running_since", slot))
-                       > (float(state["kaggle_minutes"]) + 60) * 60)
+            if st == Status.RUNNING:
+                state.setdefault("kaggle_running_since", slot)
+            # Once Kaggle has run the test, its time limit counts whatever Kaggle says now: a status that can't
+            # be read (a rotated token answers 401, "unknown") must not hold the race, and Colab, for ever.
+            overdue = ran and (slot - float(state.get("kaggle_running_since", slot))
+                               > (float(state["kaggle_minutes"]) + 60) * 60)
             if st == Status.RUNNING and not overdue:
                 state["winner"] = NAME
             elif overdue or st == Status.COMPLETE or (ran and st in (Status.ERROR, Status.CANCELLED)):
                 state["winner"] = NAME
-                return _race_over(p, t, release, state, _kaggle_results(kgc, t, overdue), NAME, now)
+                return _race_over(p, t, release, state, _kaggle_results(kgc, t, overdue, st), NAME, now,
+                                  sleep=sleep)
             elif st in (Status.ERROR, Status.CANCELLED):  # gone before it ever ran: Colab carries on alone
                 state["kaggle"] = f"out: {st} before it ran"
                 out_of_it = True
@@ -458,22 +483,25 @@ def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end
             continue
         if out_of_it and colab is None:
             return _race_over(p, t, release, state, {"error": f"no GPU to race on: Kaggle {state['kaggle']}"},
-                              None, now, GAVE_UP)
-        if colab is not None and now() + colab.cap_seconds < job_end:
-            results, why = colab.attempt(t)
+                              None, now, GAVE_UP, sleep=sleep)
+        if colab is not None and run_fits():
+            took["by"] = None
+            results, why = colab.attempt(t, fits=run_fits, stop=None if out_of_it else kaggle_took_it)
             state["colab_rounds"] = int(state.get("colab_rounds", 0)) + 1
             if results is not None:
                 state["winner"] = COLAB
-                return _race_over(p, t, release, state, results, COLAB, now)
+                return _race_over(p, t, release, state, results, COLAB, now, sleep=sleep)
             state["colab_last"] = why[-400:]
             print(f"{(now() - state['started']) / 3600:5.1f} h  Colab round {state['colab_rounds']}: {why[-300:]}",
                   flush=True)
+            if took["by"] == NAME:                       # Kaggle started it mid-round: it wins, at once
+                continue
         if now() > float(state["until"]):
             hours = (now() - state["started"]) / 3600
             return _race_over(p, t, release, state,
                               {"error": f"no GPU from Kaggle or Colab in {hours:.0f} h (Kaggle: {state['kaggle']}; "
                                         f"Colab: {state['colab_rounds']} round(s), last: {state['colab_last']})"},
-                              None, now, GAVE_UP)
+                              None, now, GAVE_UP, sleep=sleep)
         nxt = slot + every
         if nxt + (colab.cap_seconds if colab is not None else 60.0) > job_end:
             _save(release, state, t["folder"], now)      # the next round would not fit: a new job gets a full one
@@ -482,7 +510,7 @@ def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end
         sleep(max(0.0, nxt - now()))
 
 
-def _kaggle_results(kgc, t: dict, overdue: bool = False) -> dict:
+def _kaggle_results(kgc, t: dict, overdue: bool = False, status: str = Status.RUNNING) -> dict:
     """What the test's notebook kept. Kaggle's output is its latest finished version's: never another test's."""
     out = t["folder"] / "out"
     try:
@@ -493,13 +521,20 @@ def _kaggle_results(kgc, t: dict, overdue: bool = False) -> dict:
     if res.get("batch_id") not in (None, t["test_id"]):
         return {"error": f"Kaggle's output is another run's ({res.get('batch_id')}), not this test's"}
     if overdue:
-        res.setdefault("error", "Kaggle still said running long after the notebook's time limit; what it kept")
+        res.setdefault("error", f"Kaggle still said {status} long after the notebook's time limit; what it kept")
     return res
 
 
 def _race_over(p: Project, t: dict, release: Release, state: dict, results: dict, backend: str | None, now,
-               status: str = DONE) -> tuple[str, dict]:
+               status: str = DONE, sleep=time.sleep) -> tuple[str, dict]:
     state.update(status=status, finished=now())
+    # Not "racing" any more, saved before the report: a report that fails halfway must not leave the race
+    # racing, or colab-run would carry it on and Colab would run the test again on the owner's units.
+    for i in range(FINAL_SAVE_TRIES):
+        if _save(release, state, t["folder"], now):
+            break
+        if i < FINAL_SAVE_TRIES - 1:
+            sleep(FINAL_SAVE_WAIT_S * (i + 1))
     seen = [f"kaggle: {' > '.join(state.get('kaggle_seen') or [str(state.get('kaggle'))])}",
             f"colab: {state.get('colab_rounds', 0)} round(s) of GPU requests"]
     s = _report(p, t, release, results, seen, (now() - float(state["started"])) / 60, backend or "both")
@@ -508,7 +543,6 @@ def _race_over(p: Project, t: dict, release: Release, state: dict, results: dict
         s["where"] = "a Colab VM the race opened (finish-test --backend both)"
     elif backend is None:
         s["where"] = "nowhere: neither Kaggle nor Colab gave it a GPU"
-    _save(release, state, t["folder"], now)              # not "racing" any more: colab-run takes Colab back
     return ("done" if status == DONE else status), s
 
 
@@ -543,12 +577,22 @@ class ColabSide:
         return {**self.cfg, "gpus": [base], "high_mem_gpus": [base] if shape == "hm" else [],
                 "units_per_hour": {**rates, base: float(rates.get(spec, rates.get(base, 6.0)))}}
 
-    def attempt(self, t: dict) -> tuple[dict | None, str]:
+    def attempt(self, t: dict, fits=None, stop=None) -> tuple[dict | None, str]:
+        """One round: each GPU asked once, in order, the test run on the first one granted. Before each request,
+        `fits()`: a run granted now still ends inside the GitHub job (a refused request can take minutes, so the
+        round's start is not enough); before each after the first, `stop()`: Kaggle has started the test, and
+        Colab is asked no more."""
         if not self.swept:                               # a VM a lost race job left behind still bills
             self.runner.stop_gpu_vms(self.cli, why="left behind before this race job")
             self.swept = True
         why = []
-        for spec in self.gpus:                           # one request per GPU (and shape), in order
+        for i, spec in enumerate(self.gpus):             # one request per GPU (and shape), in order
+            if fits is not None and not fits():
+                why.append("no time left in this job for a run")
+                break
+            if i and stop is not None and stop():
+                why.append("Kaggle started the test")
+                break
             rj, w = self.runner.run_inputs(self.cli, self._cfg(spec), t["data"], t["test_id"], self.work / "colab",
                                            self.packages, self.minutes)
             if rj is not None:
@@ -563,8 +607,15 @@ class ColabSide:
 
 def _report(p: Project, t: dict, release: Release, results: dict, seen: list[str], minutes: float,
             backend: str) -> dict:
-    """Side-by-sides, middle frames, summary and log, all to the release finish-tests."""
-    made = compare(p, t, t["folder"] / "out", results)
+    """Side-by-sides, middle frames, summary and log, all to the release finish-tests. A side-by-side that
+    could not be made, or a file GitHub would not take, goes in the summary's "problems" and the rest goes on:
+    what the run made stays in the job's folder (and the workflow's artifact) either way."""
+    problems: list[str] = []
+    try:
+        made = compare(p, t, t["folder"] / "out", results)
+    except Exception as e:  # noqa: BLE001 - the summary still says what the run made
+        made = []
+        problems.append(f"side-by-sides: {e}"[:300])
     s = summary(p, t, results, seen, minutes, backend)
     s_file = t["folder"] / f"{t['test_id']}-summary.json"
     s_file.write_text(json.dumps(s, indent=1))
@@ -573,8 +624,14 @@ def _report(p: Project, t: dict, release: Release, results: dict, seen: list[str
                         if out.exists() else ()) if f is not None]
     for f in logs:
         shutil.copyfile(f, t["folder"] / f"{t['test_id']}-{f.name}")
-    files = [*made, s_file, *(t["folder"] / f"{t['test_id']}-{f.name}" for f in logs)]
-    for f in files:
-        release.upload(f)
-    s["files"] = [release.url(f.name) for f in files]
+    uploaded = []
+    for f in [*made, s_file, *(t["folder"] / f"{t['test_id']}-{f.name}" for f in logs)]:
+        try:
+            release.upload(f)
+            uploaded.append(f)
+        except Exception as e:  # noqa: BLE001 - one file GitHub refused must not lose the others
+            problems.append(f"upload of {f.name}: {e}"[:300])
+    s["files"] = [release.url(f.name) for f in uploaded]
+    if problems:
+        s["problems"] = problems
     return s

@@ -61,14 +61,20 @@ class Release:
             shutil.copyfileobj(r, f, 1 << 20)
         tmp.replace(dest)
 
-    def assets(self) -> dict[str, dict]:
+    def listing(self) -> dict[str, dict] | None:
+        """The release's files by name: {} when it has none (or there is no such release), None when GitHub
+        could not be asked. A batch whose files are gone must not wait for ever, as if GitHub were down."""
         code, out = self._gh(["api", f"repos/{self.repo}/releases/tags/{self.tag}"])
         if code != 0:
-            return {}
+            return {} if "404" in out else None          # gh: Not Found (HTTP 404): no release, so no files
         try:
             return {a["name"]: a for a in json.loads(out).get("assets", [])}
         except ValueError:
-            return {}
+            return None
+
+    def assets(self) -> dict[str, dict]:
+        """The release's files by name; {} also when GitHub could not be asked (`listing` tells them apart)."""
+        return self.listing() or {}
 
     def ensure(self, notes: str = "Inputs and results of off-Kaggle batches, deleted after each batch.") -> None:
         code, _ = self._gh(["release", "view", self.tag, "-R", self.repo, "--json", "tagName"])
@@ -128,8 +134,8 @@ class ReleaseProvider(Provider):
         return Path(folder).parent.name                  # the handle is the batch id
 
     def status(self, ref: str, handle: str | None = None) -> str:
-        n, a = names(handle or "", self.name), self.rel.assets()
-        if not a:
+        n, a = names(handle or "", self.name), self.rel.listing()
+        if a is None:
             return Status.UNKNOWN                        # GitHub unreachable: ask again next run
         if n["results"] in a:
             return Status.COMPLETE
@@ -153,8 +159,8 @@ class ReleaseProvider(Provider):
     def output(self, ref: str, dest: Path, handle: str | None = None) -> None:
         """Download and unpack the results, then delete the batch's files from the release. If the
         release can't be read or the download fails, nothing is deleted: the next run tries again."""
-        n, a = names(handle or "", self.name), self.rel.assets()
-        if not a:
+        n, a = names(handle or "", self.name), self.rel.listing()
+        if a is None:
             raise RuntimeError(f"could not read the {RELEASE} release")
         if n["results"] in a:
             tgz = Path(dest) / n["results"]

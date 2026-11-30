@@ -16,13 +16,16 @@ start with the three test shots (see README).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gc
 import hashlib
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -91,6 +94,29 @@ def log(msg: str, event: str = "note", level: str = "info", **fields) -> None:
                                     "comp": "worker", "event": event, "msg": msg, **fields}, default=str) + "\n")
         except OSError:
             pass
+
+
+HEARTBEAT_S = 60         # while a model loads or a job runs, results.json is saved this often
+
+
+@contextlib.contextmanager
+def heartbeat(save, every: float | None = None):
+    """Calls save() every `every` seconds (HEARTBEAT_S) while the block runs. The block is a model loading or a
+    job running, which the machine may kill outright (out of memory): the last save still says how long the run
+    went on. Nothing else touches the results meanwhile, and the beat is joined before the caller goes on."""
+    stop = threading.Event()
+    wait = HEARTBEAT_S if every is None else every
+
+    def beat():
+        while not stop.wait(wait):
+            save()
+    th = threading.Thread(target=beat, daemon=True)
+    th.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        th.join()
 
 
 # ---------------------------------------------------------------- stub engines (CPU, for tests)
@@ -696,14 +722,23 @@ class Upscale4K:
     """Upscale, then an exact cover-resize and centre crop to 3840x2160.
 
     Takes use a video-stable model so frames do not flicker; stills use a sharper
-    still-image model. Each is loaded the first time it is needed.
+    still-image model. The batch's models (`media`) load with the engine: weights that won't
+    download, or spandrel missing, are the engine's failure, which does not count against the
+    shots, and not a failure of every job in turn.
     """
 
-    def __init__(self, cfg: dict, dtype_name: str):
+    def __init__(self, cfg: dict, dtype_name: str, media: tuple[str, ...] = ()):
         import torch  # noqa: PLC0415
         self.cfg, self.torch, self.dtype_name = cfg, torch, dtype_name
         self.models: dict[str, tuple] = {}
         self.model, self.half = None, False
+        for kind in media:
+            self._load(kind)
+        if media:                                          # what run() needs, so a missing one fails here too
+            import numpy  # noqa: F401, PLC0415
+            from PIL import Image  # noqa: F401, PLC0415
+            if "video" in media:
+                import imageio_ffmpeg  # noqa: F401, PLC0415
 
     def _load(self, media: str):
         if media in self.models:
@@ -806,7 +841,7 @@ def _video(cfg: dict, dtype: str, jobs: list[dict], engines: dict):
 
 
 def _upscale(cfg: dict, dtype: str, jobs: list[dict], engines: dict):
-    return Upscale4K(cfg, dtype)
+    return Upscale4K(cfg, dtype, tuple(sorted({j["media"] for j in jobs})))
 
 
 def _finish(cfg: dict, dtype: str, jobs: list[dict], engines: dict):
@@ -871,17 +906,23 @@ def run(manifest: Path, inputs: Path, out: Path, engine_set: str, expect_batch: 
     LOG_FILE = out / "worker.jsonl"
     log(f"batch {m['batch_id']}: {len(m['jobs'])} job(s)", event="batch.start", batch=m["batch_id"],
         jobs=len(m["jobs"]), stage=m.get("stage"), engines=engine_set)
+    # finished: False until the last save, so a run the machine killed (out of memory, say) is told apart from
+    # one that stopped on its own; loading and running name what it was doing when it was killed.
     results = {"batch_id": m["batch_id"], "engine_set": engine_set, "started": t0, "jobs": {},
-               "groups": {}, "error": None}
+               "groups": {}, "error": None, "finished": False}
 
     def save():
         results["elapsed"] = time.time() - t0
-        (out / "results.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
+        part = out / "results.json.part"
+        part.write_text(json.dumps(results, indent=1), encoding="utf-8")
+        os.replace(part, out / "results.json")             # whole or not at all, if the machine kills it mid-write
 
     if expect_batch and m["batch_id"] != expect_batch:
         results["error"] = f"stale inputs: kernel expected {expect_batch}, dataset has {m['batch_id']}"
+        results["finished"] = True
         save()
         return results
+    save()                                                 # from the start: a run killed before any job says so
     deadline = t0 + float(m.get("deadline_seconds", 10 * 3600))
     groups: dict[str, list[dict]] = {}
     for job in m["jobs"]:
@@ -892,17 +933,22 @@ def run(manifest: Path, inputs: Path, out: Path, engine_set: str, expect_batch: 
         if time.time() + 600 > deadline:
             break
         g0 = time.time()
+        results["loading"] = {"engine": name, "jobs": [j["key"] for j in jobs]}
+        save()
         try:
             log(f"loading engine {name} for {len(jobs)} jobs", event="engine.load", engine=name, jobs=len(jobs))
-            engine = build_engine(name, jobs, m["engines"], engine_set)
+            with heartbeat(save):
+                engine = build_engine(name, jobs, m["engines"], engine_set)
         except Exception as e:  # noqa: BLE001
             log(f"engine {name} failed to load: {e!r}"[:600], event="engine.failed", level="error", engine=name)
             log(traceback.format_exc()[-1500:])
             for job in jobs:
                 results["jobs"][job["key"]] = {"ok": False, "error": f"engine {name} failed to load: {e!r}"[:800]}
             results["groups"][name] = {"load_error": traceback.format_exc()[-2000:]}
+            results.pop("loading", None)
             save()
             continue
+        results.pop("loading", None)
         results["groups"][name] = {"load_seconds": time.time() - g0}
         log(f"engine {name} ready in {time.time() - g0:.0f} s")
         slow = 0
@@ -928,8 +974,11 @@ def run(manifest: Path, inputs: Path, out: Path, engine_set: str, expect_batch: 
             j0 = time.time()
             ext = ".mp4" if job["kind"] == "take" or job.get("media") == "video" else ".png"
             target = out / f"{job['key']}{ext}"
+            results["running"] = job["key"]
+            save()
             try:
-                info = engine.run(job, inputs, target)
+                with heartbeat(save):
+                    info = engine.run(job, inputs, target)
                 took = time.time() - j0
                 results["jobs"][job["key"]] = {"ok": True, "file": target.name,
                                                "gpu_seconds": took, **(info or {})}
@@ -951,9 +1000,11 @@ def run(manifest: Path, inputs: Path, out: Path, engine_set: str, expect_batch: 
                     broken = 0
                 if oom:
                     free_engine(None)
+            results.pop("running", None)
             save()
         free_engine(engine)
         engine = None
+    results["finished"] = True
     save()
     return results
 

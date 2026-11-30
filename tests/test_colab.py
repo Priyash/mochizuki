@@ -156,6 +156,25 @@ def test_low_balance_or_no_gpu_never_bills_a_shot(tmp_path):
     assert led.failures("ref-style", "ref") == 0
 
 
+def test_a_batch_gone_from_an_empty_release_is_closed_not_waited_on_for_ever(tmp_path):
+    """The batches release lists nothing: the batch's files are gone (taken down by hand, say). That is not
+    GitHub being out of reach: the batch is closed and its jobs freed, instead of reading "unknown" for ever,
+    holding its units against the cap and keeping every new Colab batch out."""
+    proj, led, fr, colab = _setup(tmp_path)
+    sched.tick(proj, led, colab, 1, engine_set="stub")
+    bid = led.active_batch("colab")["id"]
+    for f in fr.dir.iterdir():
+        f.unlink()                                       # the release is empty now
+    assert colab.status(None, bid) == "error"
+    r = sched.tick(proj, led, colab, 1, engine_set="stub")
+    assert r["action"] == "collected" and r["made"] == 0 and r["not_reached"] > 0, r
+    assert led.active_batch("colab") is None and led.failures("ref-style", "ref") == 0
+    unreachable = cb.ColabProvider(proj, "o/r", gh=lambda args: (1, "gh: HTTP 502: Bad Gateway"))
+    assert unreachable.status(None, bid) == "unknown"     # GitHub out of reach: ask again next run
+    no_release = cb.ColabProvider(proj, "o/r", gh=lambda args: (1, "gh: Not Found (HTTP 404)"))
+    assert no_release.status(None, bid) == "error"        # no release at all: nothing waits there
+
+
 def test_waiting_in_the_queue_costs_nothing_against_the_cap(tmp_path):
     proj, led, fr, colab = _setup(tmp_path, total_cap_units=20)
     led.create_batch("b-waited", "refs", 1, 3600, backend="colab")   # waited out 12 h, no VM ever opened
