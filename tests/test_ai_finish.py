@@ -893,13 +893,23 @@ def test_a_gpu_the_colab_plan_lacks_is_said_plainly_and_the_round_goes_on_at_onc
     colab.gpus = ["H100", "A100"]
     results, why = colab.attempt(t)
     assert results is None and "\x1b" not in why, why
-    assert why.startswith("H100: not on this account's Colab plan (no quota or entitlement); "), why
-    assert why.endswith("accelerator=A100: Bad Gateway"), why                     # capacity, said as before
+    assert why == "H100: not on this account's Colab plan (no quota or entitlement); A100: Bad Gateway (none free)"
     outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep,
                          now=clock.time)
     saved = ft.race_state(rel, tmp_path / "look")
     assert outcome == "continue" and "\x1b" not in saved["colab_last"], saved
-    assert "H100: not on this account's Colab plan" in saved["colab_last"], saved
+    assert saved["colab_last"].startswith("H100: not on this account's Colab plan"), saved   # all of a round fits
+
+
+def test_a_refused_gpu_is_one_short_line_whatever_colab_said():
+    from engine.providers.kaggle import finish_test as ft
+    side = ft.ColabSide.__new__(ft.ColabSide)
+    assert side._refused("A100:hm", "no GPU granted in time: A100: \x1b[4;94mabc\x1b[0m........&variant=GPU&"
+                                    "accelerator=A100&shape=hm: Bad Gateway") == "A100 80GB: Bad Gateway (none free)"
+    assert side._refused("L4", "no GPU granted in time: L4: Read timed out. (read timeout=120)") == \
+        "L4: Read timed out. (read timeout=120)"
+    assert side._refused("H100", "balance 40.0 units does not cover 150 min at 18.05 units/h") == \
+        "H100: balance 40.0 units does not cover 150 min at 18.05 units/h"
 
 
 def test_the_films_finish_race_asks_bf16_gpus_first_and_a_t4_last_and_its_batches_keep_theirs():
