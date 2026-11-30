@@ -216,7 +216,10 @@ class KaggleProvider(Provider):
                           f"{getattr(self, 'last_status', '?')}")
 
     def push(self, folder: Path, accelerator: str, timeout_s: int) -> str | None:
-        self.call("kernels", "push", "-p", str(folder), "--accelerator", accelerator, "-t", str(timeout_s))
+        # No accelerator named: enable_gpu alone gives GPU T4 x2. Late Nov 2026, pushes naming NvidiaTeslaT4
+        # were seen to sit in Kaggle's queue for hours while the same push without the flag started at once.
+        flag = ["--accelerator", accelerator] if accelerator else []
+        self.call("kernels", "push", "-p", str(folder), *flag, "-t", str(timeout_s))
         return None                                # Kaggle finds the run by its notebook's name
 
     def status(self, ref: str, handle: str | None = None) -> str:
