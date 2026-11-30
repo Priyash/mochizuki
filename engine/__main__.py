@@ -110,7 +110,7 @@ def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str]
     if gone:
         print(f"taken down, superseded by this race: {', '.join(gone)}", flush=True)
     colab = ft.ColabSide(cb.ColabCLI(), cb.settings(p), list(WORKER_PACKAGES), float(st["colab_minutes"]), work)
-    outcome, s = ft.race(p, kgc, colab, rel, t, st, job_end)
+    outcome, s = ft.race(p, kgc, colab, rel, t, st, job_end, kaggle_fresh=bool(args.resume and args.kaggle_fresh))
     print("\n".join(kgc.log[-4:]))
     if outcome == "continue":
         (work / "race-continue.txt").write_text(t["test_id"])
@@ -179,6 +179,9 @@ def main(argv=None) -> int:
     a.add_argument("--race-hours", type=float, default=72, help="both: give up after this long without a GPU")
     a.add_argument("--colab-minutes", type=int, default=150, help="both: the Colab run's time limit")
     a.add_argument("--resume", metavar="TEST_ID", help="both: carry on the race of this test in a new job")
+    a.add_argument("--kaggle-fresh", action="store_true",
+                   help="both, with --resume: the owner's yes to delete the test's notebook while all of it is "
+                        "still queued in Kaggle, and push it once, fresh")
     a.add_argument("--kaggle-role", default="prefer-bf16", choices=["prefer-bf16", "race"],
                    help="both: prefer-bf16 (bf16 GPUs first, a T4's fp16 run counts only if every clip came out "
                         "clean) or race (the first to give a GPU runs it)")

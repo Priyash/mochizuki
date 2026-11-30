@@ -216,7 +216,9 @@ GPUs alone. While Kaggle runs the test, Colab is asked for bf16 GPUs only; a bf1
 hands the race over to the next one (`--resume TEST_ID`) before its six hours are up; `--race-hours` (72) ends
 it. While it races it holds Colab: `colab-run` leaves Colab alone and starts the race's next job if one went
 missing. Cancelling a race's run stops it (`--stop-race` does the same); `--resume` starts it again. A Kaggle run
-finishing after the race ended comes back with `--collect TEST_ID --backend kaggle`.
+finishing after the race ended comes back with `--collect TEST_ID --backend kaggle`. Kaggle can't cancel a
+queued version through its API: with your yes, `--resume TEST_ID --kaggle-fresh` (the workflow's `kaggle_fresh`)
+deletes the test's notebook while all of it is still queued and pushes it once, fresh.
 
 Its summary gives the GPU seconds per second of film, which prices the whole film. A finish for the film
 itself goes through the ledger: `python -m engine batch --chapter 1 --stage ai_finish --shot 1-05`, then

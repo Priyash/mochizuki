@@ -574,6 +574,18 @@ class _KaggleQueue(_KaggleHere):
         self.folder = folder
         self.pushed.append((json.loads((folder / "kernel-metadata.json").read_text()), accelerator, timeout_s))
         self.state = "queued"
+        self.last_pushed = getattr(self, "lands_as", None)
+
+    used = 0.0                                            # this week's GPU hours, as Kaggle's quota reports them
+
+    def gpu_hours_used(self):
+        return self.used
+
+    def call(self, *args):
+        self.calls = getattr(self, "calls", []) + [args]
+        if args[:2] == ("kernels", "delete"):
+            self.state = "none"
+        return ""
 
     def status(self, ref):
         if self.gone:
@@ -957,3 +969,39 @@ def test_a_race_pushes_kaggle_a_fresh_version_once_when_the_push_setting_changed
     assert (saved["kaggle_accelerator"], saved["kaggle_pushes"]) == ("", 2)
     ft.race(proj, kaggle, colab, rel, t2, saved, clock.time() + 30 * 60, sleep=clock.sleep, now=clock.time)
     assert len(kaggle.pushed) == 2                        # not again: the setting has not changed since
+
+
+def test_kaggle_quota_and_the_notebook_a_push_landed_in_are_read_from_its_answers():
+    from engine.providers.kaggle import KaggleProvider
+    answers = {"quota": (0, "resource,used,remaining,total,refreshAt\nGPU,1.25h,28.75h,30.00h,2026-12-05\n"),
+               "kernels": (0, "Kernel version 1 successfully pushed.  Please check progress at "
+                              "https://www.kaggle.com/code/someone/mochizuki-finish-test-1")}
+    k = KaggleProvider(runner=lambda args: answers[args[0]])
+    assert k.gpu_hours_used() == 1.25
+    k.push(Path("kern"), "", 600)
+    assert k.last_pushed == "someone/mochizuki-finish-test-1"
+    assert KaggleProvider(runner=lambda args: (1, "401 Unauthorized")).gpu_hours_used() is None
+
+
+@needs_ffmpeg
+def test_the_owners_kaggle_reset_deletes_a_notebook_only_while_all_of_it_is_queued_and_pushes_it_once(tmp_path):
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path)
+    job_end = clock.time() + 30 * 60                      # no time for a Colab run: Kaggle alone this job
+    kaggle.used = 0.5                                     # a version has run this week: nothing is deleted
+    ft.race(proj, kaggle, colab, rel, t, st, job_end, sleep=clock.sleep, now=clock.time, kaggle_fresh=True)
+    assert not [c for c in getattr(kaggle, "calls", []) if c[:2] == ("kernels", "delete")] and len(kaggle.pushed) == 1
+    kaggle.used, kaggle.lands_as = 0.0, "someone/mochizuki-finish-test-1"
+    saved = ft.race_state(rel, tmp_path / "look")
+    t2 = ft.load(proj, rel, t["test_id"], tmp_path / "work2")
+    ft.race(proj, kaggle, colab, rel, t2, saved, clock.time() + 30 * 60, sleep=clock.sleep, now=clock.time,
+            kaggle_fresh=True)
+    assert [c for c in kaggle.calls if c[:2] == ("kernels", "delete")] == [("kernels", "delete", t["ref"], "-y")]
+    assert len(kaggle.pushed) == 2 and kaggle.pushed[-1][1] == ""                 # one fresh version, no flag
+    saved = ft.race_state(rel, tmp_path / "look2")
+    assert saved["kaggle_ref"] == t2["ref"] == "someone/mochizuki-finish-test-1"   # followed where Kaggle put it
+    assert saved["kaggle_pushes"] == 2
+    assert any(x.startswith("deleted its queued versions") for x in saved["kaggle_seen"])
+    t3 = ft.load(proj, rel, t["test_id"], tmp_path / "work3")                     # the next job follows it too
+    ft.race(proj, kaggle, colab, rel, t3, saved, clock.time() + 30 * 60, sleep=clock.sleep, now=clock.time)
+    assert t3["ref"] == "someone/mochizuki-finish-test-1" and len(kaggle.pushed) == 2   # and pushes nothing

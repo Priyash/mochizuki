@@ -55,6 +55,10 @@ on:
       resume:
         description: "both: carry on the race of this test id (the race sets it when its job's time is up)"
         default: ""
+      kaggle_fresh:
+        description: "both, with resume: the owner's yes to delete the test's notebook while all of it is queued in Kaggle, and push it once, fresh"
+        type: boolean
+        default: false
 concurrency:
   # one test at a time on each: Kaggle runs at most two GPU sessions. A race asks Colab for GPUs, so it never
   # runs beside colab-run (the one Colab runner): a VM one of them opened would be stopped by the other.
@@ -187,7 +191,9 @@ jobs:
           if [ "${{ inputs.backend }}" = "both" ]; then
             set +e
             if [ -n "${{ inputs.resume }}" ]; then
-              python -m engine finish-test --resume "${{ inputs.resume }}" --work finish-work | tee finish-test.txt
+              fresh=""
+              if [ "${{ inputs.kaggle_fresh }}" = "true" ]; then fresh="--kaggle-fresh"; fi
+              python -m engine finish-test --resume "${{ inputs.resume }}" $fresh --work finish-work | tee finish-test.txt
             else
               python -m engine finish-test "$SHOT" --engine "${{ inputs.engine }}" --controls "${{ inputs.controls }}" \
                 --backend both --minutes "${{ inputs.minutes }}" --every "${{ inputs.every }}" \
