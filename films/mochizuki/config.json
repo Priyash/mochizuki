@@ -422,6 +422,7 @@
       "L4"
     ],
     "finish_gpus": [
+      "H100",
       "A100",
       "L4",
       "A100:hm",
@@ -431,14 +432,15 @@
     "finish_minutes": {
       "T4:hm": 240
     },
-    "_finish_gpus_note": "A finish race (finish-test --backend both) asks these, one request each, in this order. The owner, 30 Nov: bf16 first, then fp16. The bf16 GPUs come first; the T4 last: it has no bf16 and runs in fp16, and its run counts only if every clip came out clean (the worker fails NaN or blank frames, the way fp16 overflows). A100:hm is the high-RAM A100, its 80 GB card (7.52 units/h from a public table of March 2026, not probed on this account); G4 is the RTX PRO 6000 (96 GB); T4:hm is a high-RAM T4 (the 14B needs the RAM to offload into; billed at the standard T4's probed rate until a run measures it), given 240 minutes in finish_minutes because it is slow. The film's own batches keep gpus.",
+    "_finish_gpus_note": "A finish race (finish-test --backend both) asks these, one request each, in this order. The owner, 30 Nov: bf16 first, then fp16. The bf16 GPUs come first; the T4 last: it has no bf16 and runs in fp16, and its run counts only if every clip came out clean (the worker fails NaN or blank frames, the way fp16 overflows). A100:hm is the high-RAM A100, its 80 GB card (7.52 units/h from a public table of March 2026, not probed on this account); G4 is the RTX PRO 6000 (96 GB); T4:hm is a high-RAM T4 (the 14B needs the RAM to offload into; billed at the standard T4's probed rate until a run measures it), given 240 minutes in finish_minutes because it is slow. The film's own batches keep gpus. The owner, 30 Nov: check Colab's higher-end GPU. The H100 comes first: Colab has refused it to this account since the 27 Nov probe (no quota or entitlement; since Aug 2026 Colab gives the H100 to Pro+ plans only), but a refusal takes a second and bills nothing, so every round asks it again, and if the plan ever allows it the test runs on it. Its 18.05 units/h is one public measurement, not this account's, until a run measures it.",
     "units_per_hour": {
       "T4": 1.24,
       "T4:hm": 1.24,
       "L4": 1.71,
       "A100": 5.4,
       "A100:hm": 7.52,
-      "G4": 8.71
+      "G4": 8.71,
+      "H100": 18.05
     },
     "total_cap_units": 100,
     "min_balance_units": 3,
@@ -448,7 +450,7 @@
     "stale_minutes": 30,
     "gpu_wait_minutes": 150,
     "_gpu_wait_note": "29 Nov: Colab answered every A100 and L4 request with Bad Gateway for two runs. A runner now keeps asking, round after round, for up to this long (never so long that the batch's run would outlast the GitHub job); nothing bills until a VM comes up.",
-    "_gpus_note": "bf16 GPUs only (T4 makes Qwen go NaN). Rates (2026): L4 1.71, A100 40GB 5.40 units/h. G4 (8.71/h) left out: dearer than an A100 and it would make the cap count every batch at its rate. H100 is not offered to this account.",
+    "_gpus_note": "bf16 GPUs only (T4 makes Qwen go NaN). Rates (2026): L4 1.71, A100 40GB 5.40 units/h. G4 (8.71/h) left out: dearer than an A100 and it would make the cap count every batch at its rate. H100: Colab refuses it to this account (no quota or entitlement; Pro+ plans only since Aug 2026).",
     "_stages_note": "28 Nov: keyframes off. The 3D pipeline (docs/cgi-pipeline.md) draws the storyboard from the real sets, so ~400 Colab keyframes (about 90 units) would be spent for nothing. Put 'keyframes' back here to use them again."
   },
   "cgi": {
