@@ -23,6 +23,7 @@ the summary reports them.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tarfile
@@ -379,6 +380,8 @@ FINAL_SAVE_TRIES = 3             # the state that ends a race is worth a second 
 FINAL_SAVE_WAIT_S = 30           # ... this long apart (then twice as long)
 PREFER_BF16, FIRST_WINS = "prefer-bf16", "race"   # kaggle_role
 FP16_GPUS = ("T4",)                                # no bf16 on these: the worker runs them in fp16
+PLAN_REFUSAL = "Backend rejected accelerator"     # Colab's answer, at once, for a GPU the plan lacks
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")              # the colab CLI's colours, in its error lines
 
 
 def _fp16(spec: str) -> bool:
@@ -762,8 +765,18 @@ class ColabSide:
                 if res:                                  # where compare() looks for the clips
                     shutil.copytree(res, out, dirs_exist_ok=True)
                 return rj, ""
-            why.append(w if spec == spec.partition(":")[0] else f"{self.NAMES.get(spec, spec)}: {w}")
+            why.append(self._refused(spec, w))
         return None, "; ".join(why) or "no GPU asked"
+
+    def _refused(self, spec: str, why: str) -> str:
+        """One readable line for a GPU Colab did not give: no terminal colours (they reached race.json), and a
+        GPU the account's plan does not include said plainly (Colab refuses those at once, e.g. the H100,
+        Pro+ only), not as Colab's long hint to try another GPU."""
+        name = self.NAMES.get(spec, spec)
+        why = _ANSI.sub("", why)
+        if PLAN_REFUSAL in why:
+            return f"{name}: not on this account's Colab plan (no quota or entitlement)"
+        return why if spec == spec.partition(":")[0] else f"{name}: {why}"
 
 
 def _report(p: Project, t: dict, release: Release, results: dict, seen: list[str], minutes: float,

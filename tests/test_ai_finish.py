@@ -620,7 +620,7 @@ def _race(tmp_path, kaggle_starts_at=None, kaggle_gone=False, grant=(), hours=72
     clock = _Clock()
     kaggle = _KaggleQueue(fr.dir, tmp_path / "kaggle", clock, kaggle_starts_at, kaggle_gone, kaggle_runs_for,
                           kaggle_broken)
-    vm = FakeColab(tmp_path / "vm", grant=grant)
+    vm = FakeColab(tmp_path / "vm", grant=grant, balance=95.0)   # about the account's: an H100 run must fit it
     colab = ft.ColabSide(vm, cb.settings(proj), [], 150, tmp_path / "work")
     t, st = ft.start_race(proj, kaggle, rel, SHOT, ["ai_finish", "ai_finish_720"], ["depth"], tmp_path / "work",
                           300, 30, hours, 150, now=clock.time, kaggle_role=role)
@@ -864,6 +864,44 @@ def test_a_race_round_asks_each_bf16_gpu_in_turn_the_80_gb_a100_by_its_high_ram_
     assert results["gpu"] == "A100 80GB"
 
 
+@needs_ffmpeg
+def test_a_gpu_the_colab_plan_lacks_is_said_plainly_and_the_round_goes_on_at_once(tmp_path):
+    """The owner, 30 Nov: check Colab's higher-end GPU. Each round asks the H100 first; Colab refuses it to an
+    account whose plan lacks it at once, and the race says so in plain words (no CLI colours, which reached
+    race.json), then asks the next GPU."""
+    pytest.importorskip("PIL")
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, grant=("L4",))
+    real = vm.run
+
+    def run(args, timeout=None):                          # the colab CLI's real answers, colours and all
+        if args[0] == "new":
+            g = args[args.index("--gpu") + 1]
+            if g == "H100":
+                vm.calls.append(args)
+                return 1, ("\x1b[1m[colab]\x1b[0m Backend rejected accelerator 'H100'. You may not have quota or "
+                           "entitlement for this accelerator on your account. Try a different one (e.g. --gpu T4) "
+                           "or omit --gpu/--tpu for a CPU runtime.")
+            if g == "A100":
+                vm.calls.append(args)
+                return 1, "\x1b[4;94m1814ee2\x1b[0m\x1b[4;94m........&variant=GPU&accelerator=A100\x1b[0m: Bad Gateway"
+        return real(args, timeout)
+    vm.run = run
+    colab.gpus = ["H100", "A100", "L4"]
+    results, why = colab.attempt(t)
+    assert _asks(vm) == [["H100"], ["A100"], ["L4"]] and results["gpu"] == "L4"   # on to the next at once
+    colab.gpus = ["H100", "A100"]
+    results, why = colab.attempt(t)
+    assert results is None and "\x1b" not in why, why
+    assert why.startswith("H100: not on this account's Colab plan (no quota or entitlement); "), why
+    assert why.endswith("accelerator=A100: Bad Gateway"), why                     # capacity, said as before
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep,
+                         now=clock.time)
+    saved = ft.race_state(rel, tmp_path / "look")
+    assert outcome == "continue" and "\x1b" not in saved["colab_last"], saved
+    assert "H100: not on this account's Colab plan" in saved["colab_last"], saved
+
+
 def test_the_films_finish_race_asks_bf16_gpus_first_and_a_t4_last_and_its_batches_keep_theirs():
     import json as _json
     from pathlib import Path as _Path
@@ -873,6 +911,7 @@ def test_the_films_finish_race_asks_bf16_gpus_first_and_a_t4_last_and_its_batche
     fp16 = [g for g in c["finish_gpus"] if g.partition(":")[0] == "T4"]
     assert fp16 == ["T4:hm"] and c["finish_gpus"][-1] == "T4:hm"             # bf16 first, then fp16
     assert all(g in c["units_per_hour"] for g in c["finish_gpus"]) and c["finish_minutes"]["T4:hm"] > 150
+    assert c["finish_gpus"][0] == "H100" and "H100" not in c["gpus"]         # asked first; batches keep theirs
 
 
 def _asks(vm):
@@ -890,7 +929,8 @@ def test_a_clean_fp16_run_on_kaggle_ends_the_race_when_no_bf16_gpu_came_first(tm
     assert all(j["ok"] for j in s["jobs"].values())
     asks = _asks(vm)
     assert asks.count(["T4", "--high-mem"]) == 2 and asks[-1] == ["G4"]   # 0 and 30 min; none while Kaggle ran it
-    assert len(asks) == 5 + 5 + 4
+    n = len(colab.gpus)
+    assert len(asks) == n + n + (n - 1)                                   # the third round: bf16 only
 
 
 @needs_ffmpeg
@@ -921,7 +961,7 @@ def test_a_colab_t4_runs_the_test_in_fp16_when_every_bf16_gpu_is_refused(tmp_pat
     proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, grant=("T4",))
     outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep, now=clock.time)
     assert outcome == "done" and s["backend"] == "colab" and (s["gpu"], s["precision"]) == ("T4", "fp16"), s
-    assert _asks(vm) == [["A100"], ["L4"], ["A100", "--high-mem"], ["G4"], ["T4", "--high-mem"]]
+    assert _asks(vm) == [["H100"], ["A100"], ["L4"], ["A100", "--high-mem"], ["G4"], ["T4", "--high-mem"]]
     manifest = json.loads((tmp_path / "vm" / f"{SESSION_PREFIX}{t['test_id'][-11:]}" / "in" / "manifest.json")
                           .read_text())
     assert manifest["deadline_seconds"] == 240 * 60 - 600                 # the T4's own, longer limit
