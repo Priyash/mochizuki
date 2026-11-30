@@ -772,14 +772,15 @@ class ColabSide:
     def _refused(self, spec: str, why: str) -> str:
         """A short line for a GPU Colab did not give, so a whole round fits the state's colab_last (its last 400
         characters): no terminal colours (they reached race.json), a GPU the account's plan lacks said plainly
-        (Colab refuses those at once, e.g. the H100, Pro+ only), and Colab's Bad Gateway (none free) without
-        the request's URL."""
+        (Colab refuses those at once, e.g. the H100, Pro+ only), and Colab's Bad Gateway or Service Unavailable
+        (none free) without the request's URL."""
         name, base = self.NAMES.get(spec, spec), spec.partition(":")[0]
         why = _ANSI.sub("", why)
         if PLAN_REFUSAL in why:
             return f"{name}: not on this account's Colab plan (no quota or entitlement)"
-        if "Bad Gateway" in why:
-            return f"{name}: Bad Gateway (none free)"
+        for busy in ("Bad Gateway", "Service Unavailable"):   # Colab's two answers for "none free"
+            if busy in why:
+                return f"{name}: {busy} (none free)"
         why = why.removeprefix(NOT_GRANTED).removeprefix(f"{base}: ")
         return f"{name}: {why}"
 

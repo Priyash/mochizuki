@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import tarfile
@@ -18,6 +19,8 @@ from ..release import names as _names
 from .cli import ColabCLI, _redact
 from .config import NAME, SESSION_PREFIX
 from .config import log as _log
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")             # the colab CLI's colours, in its error lines
 
 JOB = r'''
 # mochizuki job on a Colab VM. Written by engine/providers/colab/runner.py; runs in the VM's kernel.
@@ -133,7 +136,8 @@ def run_remote(cli: ColabCLI, cfg: dict, session: str, inputs_tgz: Path, batch_i
             if code == 0:
                 gpu = g
                 break
-            tried.append(_redact(f"{g}: {out.strip().splitlines()[-1] if out.strip() else code}")[:200])
+            last = _ANSI.sub("", out.strip().splitlines()[-1]) if out.strip() else str(code)
+            tried.append(_redact(f"{g}: {last}")[:200])  # colours off first: Colab's answer fits the 200
             n = stop_gpu_vms(cli, keep=before, why=f"that came up after the {g} request gave up")
             late, unchecked = late + (n or 0), unchecked or n is None
         if gpu is None and time.time() + GPU_RETRY_SECONDS < ask_until:

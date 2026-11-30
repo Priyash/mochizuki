@@ -290,6 +290,26 @@ def test_a_gpu_vm_left_on_colab_is_stopped_before_anything_else(tmp_path):
     assert ["unassign", "cpu-1"] not in fc.calls          # free CPU VM left alone
 
 
+def test_a_refused_gpu_keeps_colabs_words_not_its_colours(tmp_path):
+    """The runner keeps 200 characters of each refusal: the CLI's colour codes are taken off first, or a long
+    request URL (the high-RAM shape's) left no room for Colab's answer."""
+    proj = _setup(tmp_path)[0]
+
+    class Busy(FakeColab):
+        def run(self, args, timeout=None):
+            if args[0] == "new":
+                self.calls.append(args)
+                url = "&".join(f"\x1b[4;94m{k}\x1b[0m\x1b[4;94m=\x1b[0m\x1b[4;94m{v}\x1b[0m"
+                               for k, v in (("variant", "GPU"), ("accelerator", "A100"), ("shape", "hm")))
+                head = "\x1b[4;94m53be2b4\x1b[0m\x1b[4;94m........&\x1b[0m"
+                return 1, f"{head}{url}\x1b[4;94m:\x1b[0m Service Unavailable"
+            return super().run(args, timeout)
+    r = cb.run_remote(Busy(tmp_path / "vms"), {**cb.settings(proj), "gpus": ["A100"], "high_mem_gpus": ["A100"]},
+                      "mochi-x", tmp_path / "none.tgz", "b", tmp_path / "o.tgz", [])
+    assert r["gpu"] is None and "\x1b" not in r["error"], r
+    assert r["error"].endswith("accelerator=A100&shape=hm: Service Unavailable"), r["error"]
+
+
 def test_a_gpu_that_comes_up_after_the_request_gave_up_is_stopped(tmp_path):
     proj = _setup(tmp_path)[0]
 

@@ -906,6 +906,8 @@ def test_a_refused_gpu_is_one_short_line_whatever_colab_said():
     side = ft.ColabSide.__new__(ft.ColabSide)
     assert side._refused("A100:hm", "no GPU granted in time: A100: \x1b[4;94mabc\x1b[0m........&variant=GPU&"
                                     "accelerator=A100&shape=hm: Bad Gateway") == "A100 80GB: Bad Gateway (none free)"
+    assert side._refused("A100:hm", "no GPU granted in time: A100: 53be2b4........&variant=GPU&accelerator=A100&"
+                                    "shape=hm: Service Unavailable") == "A100 80GB: Service Unavailable (none free)"
     assert side._refused("L4", "no GPU granted in time: L4: Read timed out. (read timeout=120)") == \
         "L4: Read timed out. (read timeout=120)"
     assert side._refused("H100", "balance 40.0 units does not cover 150 min at 18.05 units/h") == \
