@@ -105,7 +105,7 @@ def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str]
         t = ft.load(p, rel, args.resume, work)
     else:
         t, st = ft.start_race(p, kgc, rel, args.shot, engines, controls, work, args.minutes, args.every,
-                              args.race_hours, args.colab_minutes)
+                              args.race_hours, args.colab_minutes, kaggle_role=args.kaggle_role)
     gone = ft.take_down_kept(Release(rel.repo), t)
     if gone:
         print(f"taken down, superseded by this race: {', '.join(gone)}", flush=True)
@@ -179,6 +179,9 @@ def main(argv=None) -> int:
     a.add_argument("--race-hours", type=float, default=72, help="both: give up after this long without a GPU")
     a.add_argument("--colab-minutes", type=int, default=150, help="both: the Colab run's time limit")
     a.add_argument("--resume", metavar="TEST_ID", help="both: carry on the race of this test in a new job")
+    a.add_argument("--kaggle-role", default="prefer-bf16", choices=["prefer-bf16", "race"],
+                   help="both: prefer-bf16 (bf16 GPUs first, a T4's fp16 run counts only if every clip came out "
+                        "clean) or race (the first to give a GPU runs it)")
     a.add_argument("--race-status", action="store_true", help="print the test, shot and guides of a race on")
     a.add_argument("--stop-race", action="store_true", help="stop the race on (--resume starts it again)")
     a.add_argument("--chosen-refs", action="store_true",
