@@ -466,7 +466,7 @@ def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[st
 
 
 def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end: float, sleep=time.sleep,
-         now=time.time) -> tuple[str, dict | None]:
+         now=time.time, kaggle_fresh: bool = False) -> tuple[str, dict | None]:
     """Race the test until a GPU runs it, the race's time is up, or this job's is.
     colab: .attempt(t, fits, stop, fp16) -> (results or None, why), one round of GPU requests that runs the test
     on the first GPU granted (fits(cap): a run granted now would still end inside this job; stop: Kaggle has
@@ -479,6 +479,10 @@ def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end
         role = state["kaggle_role"] = PREFER_BF16
     every = float(state["every_minutes"]) * 60
     took: dict[str, str | None] = {"by": None}
+    if state.get("kaggle_ref"):                          # Kaggle put a fresh push under another name
+        t["ref"] = state["kaggle_ref"]
+    if kaggle_fresh:
+        _kaggle_fresh(p, kgc, release, t, state, now, sleep)
     _repush_if_changed(p, kgc, release, t, state, now)
 
     def kaggle_took_it() -> bool:
@@ -594,6 +598,41 @@ def _repush_if_changed(p: Project, kgc, release: Release, t: dict, state: dict, 
     state.setdefault("kaggle_seen", []).append(f"pushed again ({want or 'no accelerator flag'})")
     print(f"Kaggle: a fresh version pushed ({want or 'no accelerator flag: GPU T4 x2 by default'})", flush=True)
     _save(release, state, t["folder"], now)
+
+
+def _kaggle_fresh(p: Project, kgc, release: Release, t: dict, state: dict, now, sleep=time.sleep) -> bool:
+    """The owner's yes (30 Nov): a test notebook whose versions all sit in Kaggle's queue is deleted (queued
+    versions can't be cancelled through the API, and Kaggle runs at most two GPU sessions per account) and
+    pushed once, fresh. Nothing is deleted once anything may have started: its latest version must be queued and
+    this week's GPU time unused (a version running, or run, shows there)."""
+    st, used = str(kgc.status(t["ref"])), kgc.gpu_hours_used()
+    if st != Status.QUEUED or used is None or used > 0:
+        print(f"Kaggle: {t['ref']} not deleted ({st}; {used} GPU h used this week): a version may have run",
+              flush=True)
+        return False
+    try:
+        kgc.call("kernels", "delete", t["ref"], "-y")
+    except KaggleError as e:                             # still there, still queued: the race goes on with it
+        print(f"Kaggle: {t['ref']} could not be deleted: {e}", flush=True)
+        return False
+    want = p.config[NAME].get("accelerator", DEFAULT_ACCELERATOR)
+    kern, _ = write_kernel(p, t["folder"], t["test_id"], release.url(f"{t['test_id']}-inputs.tar.gz"))
+    try:
+        sleep(15)                                        # let Kaggle let go of the name
+        kgc.push(kern, want, int(state["kaggle_minutes"]) * 60)
+    except KaggleError as e:                             # deleted, not pushed: Colab races alone
+        print(f"Kaggle: deleted, but the fresh push failed: {e}", flush=True)
+        state["kaggle"] = f"out: deleted, the fresh push failed ({e})"[:300]
+        _save(release, state, t["folder"], now)
+        return False
+    landed = getattr(kgc, "last_pushed", None)
+    if landed and landed != t["ref"]:
+        t["ref"] = state["kaggle_ref"] = landed
+    state.update(kaggle=Status.QUEUED, kaggle_accelerator=want, kaggle_pushes=int(state.get("kaggle_pushes", 1)) + 1)
+    state.setdefault("kaggle_seen", []).append(f"deleted its queued versions; pushed fresh as {t['ref']}")
+    print(f"Kaggle: the queued versions deleted; one fresh version pushed as {t['ref']}", flush=True)
+    _save(release, state, t["folder"], now)
+    return True
 
 
 def _kaggle_results(kgc, t: dict, overdue: bool = False, status: str = Status.RUNNING) -> dict:

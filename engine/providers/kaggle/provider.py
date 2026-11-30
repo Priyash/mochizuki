@@ -103,6 +103,7 @@ class KaggleProvider(Provider):
     def __init__(self, p=None, runner=None):
         super().__init__()
         self._run = runner or self._subprocess
+        self.last_pushed: str | None = None
         stages = settings(p).get("stages") if p is not None else None
         if stages:
             self.stages = tuple(stages)                # config kaggle.stages: only these run on Kaggle
@@ -219,8 +220,16 @@ class KaggleProvider(Provider):
         # No accelerator named: enable_gpu alone gives GPU T4 x2. Late Nov 2026, pushes naming NvidiaTeslaT4
         # were seen to sit in Kaggle's queue for hours while the same push without the flag started at once.
         flag = ["--accelerator", accelerator] if accelerator else []
-        self.call("kernels", "push", "-p", str(folder), *flag, "-t", str(timeout_s))
+        out = self.call("kernels", "push", "-p", str(folder), *flag, "-t", str(timeout_s))
+        m = re.search(r"kaggle\.com/code/([^/\s]+/[^/\s.]+)", out)
+        self.last_pushed = m.group(1) if m else None   # the notebook it landed in, as Kaggle says
         return None                                # Kaggle finds the run by its notebook's name
+
+    def gpu_hours_used(self) -> float | None:
+        """GPU hours used this week, from Kaggle's quota; None if it could not be read."""
+        code, out = self._run(QUOTA_ARGS)
+        m = re.search(r"^GPU,([0-9.]+)h", out, re.M) if code == 0 else None
+        return float(m.group(1)) if m else None
 
     def status(self, ref: str, handle: str | None = None) -> str:
         code, out = self._run(["kernels", "status", ref])
