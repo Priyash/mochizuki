@@ -79,6 +79,22 @@ def render_clip(p: Project, shot_id: str) -> Path | None:
     return max(found, key=lambda f: f.stat().st_mtime) if found else None
 
 
+def write_kernel(p: Project, folder: Path, test_id: str, url: str, engine_set: str = "gpu") -> tuple[Path, str]:
+    """The test's notebook (a script kernel that fetches the inputs at `url`): (its folder, its ref)."""
+    ref = notebook_ref(p)
+    kern = folder / "kernel"
+    kern.mkdir(parents=True, exist_ok=True)
+    (kern / "finish_test.py").write_text(SCRIPT.format(
+        film=p.name, test_id=test_id, url=url, engine_set=engine_set,
+        packages=", ".join(repr(x) for x in WORKER_PACKAGES)))
+    (kern / "kernel-metadata.json").write_text(json.dumps({
+        "id": ref, "title": ref.split("/", 1)[1], "code_file": "finish_test.py", "language": "python",
+        "kernel_type": "script", "is_private": "true", "enable_gpu": "true", "enable_tpu": "false",
+        "enable_internet": "true", "dataset_sources": [], "competition_sources": [], "kernel_sources": [],
+        "model_sources": []}, indent=1))
+    return kern, ref
+
+
 def build(p: Project, shot_id: str, engines: list[str], controls: list[str], work: Path, release: Release,
           minutes: int = 120, engine_set: str = "gpu") -> dict:
     """The test's inputs, in work/<test id>: one finish job per engine and guide clip; the archive for
@@ -112,16 +128,7 @@ def build(p: Project, shot_id: str, engines: list[str], controls: list[str], wor
             t.add(f, arcname=f.name)
             if f.name != "worker.py":                   # the Colab runner sends its own copy
                 c.add(f, arcname=f.name)
-    ref = notebook_ref(p)
-    kern = folder / "kernel"
-    (kern / "finish_test.py").write_text(SCRIPT.format(
-        film=p.name, test_id=test_id, url=release.url(archive.name), engine_set=engine_set,
-        packages=", ".join(repr(x) for x in WORKER_PACKAGES)))
-    (kern / "kernel-metadata.json").write_text(json.dumps({
-        "id": ref, "title": ref.split("/", 1)[1], "code_file": "finish_test.py", "language": "python",
-        "kernel_type": "script", "is_private": "true", "enable_gpu": "true", "enable_tpu": "false",
-        "enable_internet": "true", "dataset_sources": [], "competition_sources": [], "kernel_sources": [],
-        "model_sources": []}, indent=1))
+    kern, ref = write_kernel(p, folder, test_id, release.url(archive.name), engine_set)
     return {"test_id": test_id, "folder": folder, "archive": archive, "colab_archive": colab_archive,
             "kernel": kern, "ref": ref, "jobs": jobs, "data": data, "engines": engines, "shot": shot_id}
 
@@ -447,7 +454,7 @@ def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[st
              "started": started, "until": started + hours * 3600, "every_minutes": every,
              "kaggle_minutes": minutes, "colab_minutes": colab_minutes, "winner": None, "kaggle": "pushed",
              "kaggle_seen": [], "colab_rounds": 0, "colab_last": "", "jobs": 0, "kaggle_role": kaggle_role,
-             "fp16": None}
+             "fp16": None, "kaggle_accelerator": p.config[NAME].get("accelerator", DEFAULT_ACCELERATOR)}
     try:
         kgc.push(t["kernel"], p.config[NAME].get("accelerator", DEFAULT_ACCELERATOR), minutes * 60)
     except KaggleError as e:                             # e.g. Kaggle's two GPU sessions are taken
@@ -472,6 +479,7 @@ def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end
         role = state["kaggle_role"] = PREFER_BF16
     every = float(state["every_minutes"]) * 60
     took: dict[str, str | None] = {"by": None}
+    _repush_if_changed(p, kgc, release, t, state, now)
 
     def kaggle_took_it() -> bool:
         """Asked between Colab's GPU requests: has Kaggle started the test?"""
@@ -564,6 +572,28 @@ def race(p: Project, kgc, colab, release: Release, t: dict, state: dict, job_end
             return "continue", None
         _save(release, state, t["folder"], now)
         sleep(max(0.0, nxt - now()))
+
+
+def _repush_if_changed(p: Project, kgc, release: Release, t: dict, state: dict, now) -> None:
+    """The Kaggle push setting (kaggle.accelerator) changed since the race pushed its notebook, and Kaggle has
+    not started it: push a fresh saved version with the new setting, once (each new run is a new version).
+    Versions still queued cannot be cancelled from here; one that starts later is a run like any other."""
+    want = p.config[NAME].get("accelerator", DEFAULT_ACCELERATOR)
+    had = state.get("kaggle_accelerator", DEFAULT_ACCELERATOR)
+    st = str(state.get("kaggle", ""))
+    if want == had or st.startswith("out:") or Status.RUNNING in (state.get("kaggle_seen") or []):
+        return
+    kern, _ = write_kernel(p, t["folder"], t["test_id"], release.url(f"{t['test_id']}-inputs.tar.gz"))
+    try:
+        kgc.push(kern, want, int(state["kaggle_minutes"]) * 60)
+    except KaggleError as e:
+        print(f"could not push Kaggle a fresh version: {e}", flush=True)
+        return
+    state["kaggle_accelerator"] = want
+    state["kaggle_pushes"] = int(state.get("kaggle_pushes", 1)) + 1
+    state.setdefault("kaggle_seen", []).append(f"pushed again ({want or 'no accelerator flag'})")
+    print(f"Kaggle: a fresh version pushed ({want or 'no accelerator flag: GPU T4 x2 by default'})", flush=True)
+    _save(release, state, t["folder"], now)
 
 
 def _kaggle_results(kgc, t: dict, overdue: bool = False, status: str = Status.RUNNING) -> dict:

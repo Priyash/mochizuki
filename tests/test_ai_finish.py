@@ -399,7 +399,7 @@ def test_a_finish_test_runs_one_shot_outside_the_ledger_and_lays_it_beside_the_r
     assert r["engines"] == {"ai_finish_720": "Wan-AI/Wan2.1-VACE-14B-diffusers"}
     meta, accelerator, timeout = kaggle.pushed[0]
     assert meta["id"] == "tester/film-finish-test" and meta["enable_internet"] == "true"   # its own notebook
-    assert accelerator == "NvidiaTeslaT4" and timeout == 120 * 60
+    assert accelerator == "" and timeout == 120 * 60                    # no flag: enable_gpu gives GPU T4 x2
     test = r["test"]
     names = set(fr.names())
     assert {f"{test}-inputs.tar.gz", f"{test}-ai_finish_720-depth.mp4", f"{test}-ai_finish_720-depth-side.mp4",
@@ -625,7 +625,7 @@ def test_a_first_wins_race_runs_on_kaggle_when_its_queue_moves_first_and_then_ne
     assert outcome == "done" and s["backend"] == "kaggle", s
     assert set(s["jobs"]) == {"ai_finish/depth", "ai_finish_720/depth"} and all(j["ok"] for j in s["jobs"].values())
     meta, accelerator, timeout = kaggle.pushed[0]
-    assert len(kaggle.pushed) == 1 and (accelerator, timeout) == ("NvidiaTeslaT4", 300 * 60)   # one fresh version
+    assert len(kaggle.pushed) == 1 and (accelerator, timeout) == ("", 300 * 60)   # one fresh version, no flag
     asks = [c for c in vm.calls if c[0] == "new"]
     per_round = [g.partition(":")[0] for g in colab.gpus]                  # the film's finish GPUs, in order
     assert [c[c.index("--gpu") + 1] for c in asks] == per_round * 2          # at 0 and 30 min, not after
@@ -928,3 +928,32 @@ def test_a_bf16_gpu_still_wins_while_kaggle_runs_its_fp16(tmp_path):
     outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=sleep, now=clock.time)
     assert outcome == "done" and s["backend"] == "colab" and s["precision"] == "bf16", s
     assert ["T4", "--high-mem"] not in _asks(vm) and kaggle.state == "running"   # fp16 was under way: no T4 asked
+
+
+def test_a_kaggle_push_names_no_accelerator_unless_one_is_set():
+    from engine.providers.kaggle import KaggleProvider
+    k = KaggleProvider()
+    calls = []
+    k.call = lambda *a: calls.append(a) or ""
+    k.push(Path("kern"), "", 600)
+    k.push(Path("kern"), "NvidiaTeslaT4", 600)
+    assert calls == [("kernels", "push", "-p", "kern", "-t", "600"),
+                     ("kernels", "push", "-p", "kern", "--accelerator", "NvidiaTeslaT4", "-t", "600")]
+
+
+@needs_ffmpeg
+def test_a_race_pushes_kaggle_a_fresh_version_once_when_the_push_setting_changed(tmp_path):
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path)
+    assert st["kaggle_accelerator"] == ""
+    st["kaggle_accelerator"] = "NvidiaTeslaT4"          # a race pushed before the setting changed
+    t2 = ft.load(proj, rel, t["test_id"], tmp_path / "work2")     # the next job: the test from the release
+    job_end = clock.time() + 30 * 60                     # no time for a Colab run: Kaggle alone this job
+    assert ft.race(proj, kaggle, colab, rel, t2, st, job_end, sleep=clock.sleep, now=clock.time) == ("continue", None)
+    assert [p[1:] for p in kaggle.pushed] == [("", 300 * 60), ("", 300 * 60)]      # once more, without the flag
+    meta = json.loads((kaggle.folder / "kernel-metadata.json").read_text())
+    assert meta["enable_gpu"] == "true" and t["test_id"] in (kaggle.folder / "finish_test.py").read_text()
+    saved = ft.race_state(rel, tmp_path / "look")
+    assert (saved["kaggle_accelerator"], saved["kaggle_pushes"]) == ("", 2)
+    ft.race(proj, kaggle, colab, rel, t2, saved, clock.time() + 30 * 60, sleep=clock.sleep, now=clock.time)
+    assert len(kaggle.pushed) == 2                        # not again: the setting has not changed since
