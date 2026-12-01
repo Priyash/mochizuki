@@ -170,9 +170,14 @@ jobs:
           printf '%s' "$COLAB_ADC_JSON" > "$HOME/.config/gcloud/application_default_credentials.json"
           chmod 600 "$HOME/.config/gcloud/application_default_credentials.json"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$HOME/.config/gcloud/application_default_credentials.json" >> "$GITHUB_ENV"
+      - name: Lightning SDK (a race asks Lightning AI after Colab, once its keys are set)
+        if: inputs.backend == 'both' && inputs.collect == ''
+        run: pip install -q lightning-sdk
       - name: Finish on ${{ inputs.backend }}
         id: finish
         env:
+          LIGHTNING_USER_ID: ${{ secrets.LIGHTNING_USER_ID }}
+          LIGHTNING_API_KEY: ${{ secrets.LIGHTNING_API_KEY }}
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}

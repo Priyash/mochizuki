@@ -1057,3 +1057,54 @@ def test_the_owners_kaggle_reset_deletes_a_notebook_only_while_all_of_it_is_queu
     t3 = ft.load(proj, rel, t["test_id"], tmp_path / "work3")                     # the next job follows it too
     ft.race(proj, kaggle, colab, rel, t3, saved, clock.time() + 30 * 60, sleep=clock.sleep, now=clock.time)
     assert t3["ref"] == "someone/mochizuki-finish-test-1" and len(kaggle.pushed) == 2   # and pushes nothing
+
+
+@needs_ffmpeg
+def test_when_colab_has_no_gpu_the_round_goes_on_to_lightning_which_runs_the_test(tmp_path):
+    """The owner, 1 Dec: start Lightning. Each round asks Colab first (its units are paid for), then Lightning's
+    free credits: the first GPU Lightning starts runs the test, and the race says where."""
+    pytest.importorskip("PIL")
+    from test_lightning import CFG, FakeLightning
+
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, grant=())
+    acct = FakeLightning(tmp_path / "lt", gives=("L40S",))
+    side = ft.Sides(colab, ft.LightningSide(acct, CFG, [], 150, tmp_path / "work"))
+    outcome, s = ft.race(proj, kaggle, side, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep, now=clock.time)
+    assert outcome == "done" and s["backend"] == "lightning" and "Lightning AI Studio" in s["where"], s
+    assert s["precision"] == "bf16" and all(j["ok"] for j in s["jobs"].values()), s
+    asks = [c[c.index("--gpu") + 1] for c in vm.calls if c[0] == "new"]
+    assert asks == [g.partition(":")[0] for g in colab.gpus]               # Colab's whole round came first
+    assert acct.starts() == ["A100_40GB", "L40S"]                          # then Lightning, in its order
+    assert acct.studios["mochizuki-finish"].status == "Stopped"
+    state = json.loads((fr.dir / ft.RACE).read_text())
+    assert (state["status"], state["winner"], state["colab_rounds"]) == ("done", "lightning", 1)
+    assert f"{t['test_id']}-ai_finish_720-depth-middle.png" in fr.names()
+
+
+def test_a_round_where_lightning_gives_nothing_either_says_so_after_colab(tmp_path):
+    from test_lightning import CFG, FakeLightning
+
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, grant=())
+    acct = FakeLightning(tmp_path / "lt", gives=(), balance=1.0)
+    side = ft.Sides(colab, ft.LightningSide(acct, CFG, [], 150, tmp_path / "work"))
+    results, why = side.attempt(t)
+    assert results is None and why.index("A100") < why.index("Lightning: "), why   # Colab's answers come first
+    assert "A100_40GB: 1.00 credits buy 6 min at 2.19 credits/h, too short a run" in why, why
+    assert "H100: 1.00 credits buy 0 min at 4.5 credits/h" in why, why
+    assert why.endswith("L4: Machine L4 has no available capacity") and acct.starts() == ["L4"], why   # 1 credit:
+    assert side.cap_seconds == min(colab.cap_seconds, ft.LightningSide(acct, CFG, [], 150, tmp_path).cap_seconds)
+
+
+def test_lightning_is_not_asked_once_kaggle_has_started_the_test_or_when_no_run_fits(tmp_path):
+    from test_lightning import CFG, FakeLightning
+
+    from engine.providers.kaggle import finish_test as ft
+    acct = FakeLightning(tmp_path / "lt", gives=("A100_40GB",))
+    side = ft.LightningSide(acct, CFG, [], 150, tmp_path / "work")
+    t = {"data": tmp_path, "test_id": "ft-x", "folder": tmp_path}
+    results, why = side.attempt(t, stop=lambda: True)
+    assert results is None and why == "Lightning: Kaggle started the test" and acct.starts() == []
+    results, why = side.attempt(t, fits=lambda cap: False)
+    assert results is None and acct.starts() == [] and "no time left in this job for a A100_40GB run" in why

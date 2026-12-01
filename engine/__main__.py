@@ -110,7 +110,16 @@ def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str]
     if gone:
         print(f"taken down, superseded by this race: {', '.join(gone)}", flush=True)
     colab = ft.ColabSide(cb.ColabCLI(), cb.settings(p), list(WORKER_PACKAGES), float(st["colab_minutes"]), work)
-    outcome, s = ft.race(p, kgc, colab, rel, t, st, job_end, kaggle_fresh=bool(args.resume and args.kaggle_fresh))
+    side = colab
+    from .providers import lightning as lt  # noqa: PLC0415
+    lcfg = lt.settings(p)
+    if lcfg.get("enabled") and lt.configured():   # Lightning's free credits, asked after Colab each round
+        side = ft.Sides(colab, ft.LightningSide(lt.LightningAPI(lcfg.get("teamspace")), lcfg, list(WORKER_PACKAGES),
+                                                float(st["colab_minutes"]), work))
+    elif lcfg.get("enabled"):
+        print(f"Lightning is on in config.json, but its keys are not set (secrets {' and '.join(lt.KEYS)}): "
+              "racing without it", flush=True)
+    outcome, s = ft.race(p, kgc, side, rel, t, st, job_end, kaggle_fresh=bool(args.resume and args.kaggle_fresh))
     print("\n".join(kgc.log[-4:]))
     if outcome == "continue":
         (work / "race-continue.txt").write_text(t["test_id"])
@@ -154,6 +163,10 @@ def main(argv=None) -> int:
     a = sub.add_parser("colab-smoke", help="the Colab round trip on a free CPU VM: no GPU, no units")
     a.add_argument("--work", default="colab-smoke")
     sub.add_parser("colab-sweep", help="stop any Colab GPU VM left running (the colab-run workflow's last step)")
+    a = sub.add_parser("lightning-check", help="the Lightning AI account the keys belong to, its teamspace and "
+                                               "credits; --smoke: a free round trip on the Studio's CPU machine")
+    a.add_argument("--smoke", action="store_true")
+    a.add_argument("--work", default="lightning-check")
     a = sub.add_parser("kaggle-probe", help="test the stills engine on a Kaggle T4 outside the ledger")
     a.add_argument("--variants", default="fp16,fp32", help="precisions to try, in order (fp16, fp32, bf16, config)")
     a.add_argument("--minutes", type=int, default=60)
@@ -318,6 +331,19 @@ def main(argv=None) -> int:
         b = cb.take_one(Release(repo), Path(args.work), cli, cfg, list(WORKER_PACKAGES))
         print(f"ran {b}" if b else "nothing ran")
         return 0
+    if args.cmd == "lightning-check":
+        from .providers import lightning as lt  # noqa: PLC0415
+        if not lt.configured():
+            print(f"Lightning is not set up: add the GitHub secrets {' and '.join(lt.KEYS)}", file=sys.stderr)
+            return 2
+        lcfg = lt.settings(p)
+        api = lt.LightningAPI(lcfg.get("teamspace"))
+        r = {"user": api.whoami(), "teamspace": api.teamspace(), "credits": api.balances(),
+             "studio": lcfg.get("studio", "mochizuki-finish"), "gpus": lcfg.get("gpus")}
+        if args.smoke:
+            r["smoke"] = lt.smoke(api, lcfg, Path(args.work))
+        print(json.dumps(r, indent=1, default=str))
+        return 0 if not args.smoke or r["smoke"].get("ok") else 3
     if args.cmd == "kaggle-probe":
         from .providers.kaggle import probe as kaggle_probe  # noqa: PLC0415
         kgc = providers.KaggleProvider()
