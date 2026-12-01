@@ -208,7 +208,11 @@ scheduled Colab runner, and are taken down if no runner takes them within 75 min
 `--backend both` races the test on both, also only with your yes: a fresh saved version of its notebook waits in
 Kaggle's queue, and every 30 minutes (`--every`) the job asks Colab for a GPU, bf16 ones first (`colab.finish_gpus`:
 H100, A100, L4, the 80 GB A100, G4), then a high-RAM T4. Colab gives the H100 to Pro+ plans only and refuses it to
-any other account at once, billing nothing; the race says so in one line and asks the next GPU. A T4 (Kaggle's or Colab's) has no bf16 and runs in fp16: its run
+any other account at once, billing nothing; the race says so in one line and asks the next GPU. After Colab, the
+same round asks Lightning AI (`lightning.*`, once its keys are GitHub secrets `LIGHTNING_USER_ID` and
+`LIGHTNING_API_KEY`): its free credits, one Studio started on the first of `lightning.gpus` it gives and stopped
+after the run, which starts only if the credits cover its whole time limit (`python -m engine lightning-check
+--smoke`, or the `lightning-check` workflow, checks the keys for free). A T4 (Kaggle's or Colab's) has no bf16 and runs in fp16: its run
 ends the race only if every clip came out clean (the worker fails NaN or blank frames, the way fp16 overflows);
 one that did not is reported on its own (`<test>-kaggle-...`, `<test>-t4-...`) and the race goes on with bf16
 GPUs alone. While Kaggle runs the test, Colab is asked for bf16 GPUs only; a bf16 GPU granted then still runs it

@@ -1,0 +1,37 @@
+# Reads the Lightning AI account the keys belong to: its teamspace and credits. With smoke on, also a free round
+# trip on the Studio's CPU machine (start it, put a file there, read it back, stop it): no GPU, no credits.
+# Setup: an account at lightning.ai, then GitHub secrets LIGHTNING_USER_ID and LIGHTNING_API_KEY.
+name: lightning-check
+on:
+  workflow_dispatch:
+    inputs:
+      smoke:
+        description: "also the free CPU round trip on the race's Studio"
+        type: boolean
+        default: true
+concurrency:
+  group: lightning-check
+  cancel-in-progress: false
+env:
+  FILM: ${{ vars.FILM }}      # the film (blank: the only one in films/)
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Lightning SDK
+        run: pip install -q lightning-sdk
+      - name: Check
+        env:
+          LIGHTNING_USER_ID: ${{ secrets.LIGHTNING_USER_ID }}
+          LIGHTNING_API_KEY: ${{ secrets.LIGHTNING_API_KEY }}
+        run: |
+          smoke=""
+          if [ "${{ inputs.smoke }}" = "true" ]; then smoke="--smoke"; fi
+          python -m engine lightning-check $smoke

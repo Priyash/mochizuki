@@ -453,6 +453,33 @@
     "_gpus_note": "bf16 GPUs only (T4 makes Qwen go NaN). Rates (2026): L4 1.71, A100 40GB 5.40 units/h. G4 (8.71/h) left out: dearer than an A100 and it would make the cap count every batch at its rate. H100: Colab refuses it to this account (no quota or entitlement; Pro+ plans only since Aug 2026).",
     "_stages_note": "28 Nov: keyframes off. The 3D pipeline (docs/cgi-pipeline.md) draws the storyboard from the real sets, so ~400 Colab keyframes (about 90 units) would be spent for nothing. Put 'keyframes' back here to use them again."
   },
+  "lightning": {
+    "_note": "Lightning AI's free credits (phone check, no card; the owner chose it on 1 Dec 2026 after 120 Colab rounds and a day of Kaggle's queue gave no GPU). The race asks it after Colab each round: one Studio (studio) started on the first of gpus that Lightning gives, the test run there, the Studio stopped after it. A run starts only if the credits cover its whole time limit at the GPU's rate (credits_per_hour: Lightning's published on-demand rates, Sep 2026; the L40S's is the last one seen, Jun 2026, rounded up) less reserve_credits; with no card on the account, the credits are all it can spend. finish_minutes caps a run (finish_minutes_by_gpu: a slow GPU's own); setup_minutes is starting the Studio, installing and downloading the models. Keys: GitHub secrets LIGHTNING_USER_ID and LIGHTNING_API_KEY; teamspace (\"owner/name\") else the account's default.",
+    "enabled": true,
+    "gpus": [
+      "A100_40GB",
+      "L40S",
+      "H100",
+      "L4"
+    ],
+    "credits_per_hour": {
+      "A100_40GB": 2.19,
+      "L40S": 2.2,
+      "H100": 4.5,
+      "L4": 0.79
+    },
+    "finish_minutes": 120,
+    "finish_minutes_by_gpu": {
+      "L4": 240
+    },
+    "setup_minutes": 15,
+    "min_minutes": 40,
+    "reserve_credits": 0.25,
+    "studio": "mochizuki-finish",
+    "interruptible": false,
+    "poll_seconds": 60,
+    "stop_after_minutes": 15
+  },
   "cgi": {
     "_note": "The 3D CG pipeline (docs/cgi-pipeline.md): Blender renders every shot from the same character models, props and sets, driven by acting sheets (style_bible/acting.json) and captured performances, so shots are coherent by construction and render natively in 4K on the Mac. Defaults are in engine/cgi/config.py; anything set here wins. blender: path to Blender 5.x (empty: /Applications/Blender.app, then PATH). use_in_cut: assemble uses media/cgi/<shot>/<shot>.mp4 renders before takes and keyframes.",
     "blender": "",
