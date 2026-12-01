@@ -148,8 +148,8 @@ def run_inputs(api, cfg: dict, data: Path, batch_id: str, work: Path, packages: 
         try:                                                        # nothing has run yet: a failure here is
             s.run(f"{HOME}; mkdir -p {DIR} && rm -rf {DIR}/in {DIR}/out {DIR}/out.tar.gz {DIR}/out.tar.part "
                   f"{DIR}/DONE {DIR}/job.log")                        # a refusal, and the race asks again later
-            for f in ("job.py", "job.json"):
-                s.upload(d / f, f"{DIR}/{f}")
+            for name in ("job.py", "job.json"):
+                s.upload(d / name, f"{DIR}/{name}")
             s.upload(full, f"{DIR}/in.tar.gz")
             out, code = s.run(f"{HOME}; setsid nohup python {DIR}/job.py > {DIR}/job.log 2>&1 < /dev/null "
                               "& echo started")
