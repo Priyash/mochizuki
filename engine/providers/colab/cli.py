@@ -55,6 +55,12 @@ class ColabCLI:
         m = re.search(r"Current balance:\s*([\d.]+)", out)
         return float(m.group(1)) if code == 0 and m else None
 
+    def rate(self) -> float | None:
+        """The units an hour Colab bills the account's VMs at now ("Usage rate: 0.08/hr"), None if unknown."""
+        code, out = self.run(["usage"], timeout=120)
+        m = re.search(r"Usage rate:\s*([\d.]+)", out)
+        return float(m.group(1)) if code == 0 and m else None
+
     def sessions(self) -> list[str]:
         code, out = self.run(["sessions"], timeout=120)
         return re.findall(rf"\b({re.escape(SESSION_PREFIX)}[\w-]+)", out) if code == 0 else []

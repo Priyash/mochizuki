@@ -62,8 +62,9 @@ def finish_test(p: Project, args) -> int:
             print(f"{st['test_id']} {st['shot']} {','.join(st.get('controls') or [])}")
         return 0
     if args.stop_race:
-        st = ft.stop_race(rel, work)
-        print(f"race {st['test_id']}: {st['status']}" if st else "no race")
+        st = ft.stop_cpu(rel, work) if args.backend == ft.CPU else ft.stop_race(rel, work)
+        what = "CPU run" if args.backend == ft.CPU else "race"
+        print(f"{what} {st['test_id']}: {st['status']}" if st else f"no {what}")
         return 0
     if args.collect:
         kgc = providers.KaggleProvider() if args.backend == "kaggle" else None
@@ -80,6 +81,8 @@ def finish_test(p: Project, args) -> int:
         done, _, lost = ci.copy_chosen_refs(p, steps.open_ledger(p))
         print(f"stills chosen in the ledger, for this test only: {', '.join(done) or 'none'}"
               + (f"; could not fetch {', '.join(lost)}" if lost else ""), flush=True)
+    if args.backend == ft.CPU:
+        return cpu_run(p, args, ft, rel, work, engines, controls)
     kgc = providers.KaggleProvider()
     if args.backend == ft.BOTH or args.resume:
         return race(p, args, ft, kgc, rel, work, engines, controls)
@@ -88,6 +91,39 @@ def finish_test(p: Project, args) -> int:
     print("\n".join(kgc.log[-6:]))
     print(json.dumps(r, indent=1, default=str))
     return 0 if r["jobs"] and all(j["ok"] for j in r["jobs"].values()) and not r.get("problems") else 3
+
+
+def cpu_run(p: Project, args, ft, rel: Release, work: Path, engines: list[str], controls: list[str]) -> int:
+    """`finish-test --backend cpu`: the test on Colab's CPU VMs, one session per GitHub job (the owner's yes, 5 Dec:
+    slow and free is fine), or `--backend cpu --resume TEST_ID`: its next session. Exit 4: not finished yet, the
+    next job carries on."""
+    from .log import set_file  # noqa: PLC0415
+    from .providers import colab as cb  # noqa: PLC0415
+    set_file(os.environ.get("MOCHI_LOG_FILE") or "colab-logs/colab.jsonl")
+    job_end = float(os.environ.get("RACE_JOB_DEADLINE") or time.time() + 330 * 60)
+    st = ft.cpu_state(rel, work)
+    if args.resume:
+        if not st or st.get("test_id") != args.resume:
+            print(f"error: no CPU run of {args.resume} on the release {ft.RELEASE}", file=sys.stderr)
+            return 2
+        t = ft.load(p, rel, args.resume, work)
+    elif st and st.get("status") == ft.RUNNING:
+        print(f"error: the CPU run {st['test_id']} is still on: carry it on (--resume) or stop it first",
+              file=sys.stderr)
+        return 2
+    else:
+        t, st = ft.start_cpu(p, rel, args.shot, engines, controls, work)
+    outcome, s = ft.cpu_session(p, cb.ColabCLI(), cb.settings(p), rel, t, st, job_end, list(WORKER_PACKAGES), work)
+    if outcome == "continue":
+        (work / "race-continue.txt").write_text(t["test_id"])
+        print(json.dumps(ft.cpu_progress(st), indent=1, default=str))
+        return 4
+    if s is None:
+        print(f"the CPU run {t['test_id']} is {outcome}: nothing to carry on")
+        return 0
+    print(json.dumps(s, indent=1, default=str))
+    return 0 if outcome == "done" and s["jobs"] and all(j["ok"] for j in s["jobs"].values()) \
+        and not s.get("problems") else 3
 
 
 def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str], controls: list[str]) -> int:
@@ -162,7 +198,9 @@ def main(argv=None) -> int:
     sub.add_parser("colab-gpus", help="which Colab GPUs this account gets now, and their units per hour")
     a = sub.add_parser("colab-smoke", help="the Colab round trip on a free CPU VM: no GPU, no units")
     a.add_argument("--work", default="colab-smoke")
-    sub.add_parser("colab-sweep", help="stop any Colab GPU VM left running (the colab-run workflow's last step)")
+    a = sub.add_parser("colab-sweep", help="stop any Colab GPU VM left running (the colab-run workflow's last step)")
+    a.add_argument("--own", action="store_true",
+                   help="instead: stop the Colab VMs this machine's runs opened (a CPU run's, cut off), GPU or not")
     a = sub.add_parser("lightning-check", help="the Lightning AI account the keys belong to, its teamspace and "
                                                "credits; --smoke: a free round trip on the Studio's CPU machine")
     a.add_argument("--smoke", action="store_true")
@@ -177,10 +215,11 @@ def main(argv=None) -> int:
     a.add_argument("--engine", default=steps.FINISH,
                    help="finish engines, comma-separated: ai_finish, a variant such as ai_finish_720, or both")
     a.add_argument("--controls", default="depth,lines", help="the guides to finish from, one job each")
-    a.add_argument("--backend", default=None, choices=["kaggle", "colab", "both"],
-                   help="kaggle (the default), colab or both, a race: the first to give a GPU runs the test. "
-                        "colab and both spend the owner's units: only with the owner's yes. With --collect: "
-                        "kaggle collects the test's notebook output, else a kept Colab test's")
+    a.add_argument("--backend", default=None, choices=["kaggle", "colab", "both", "cpu"],
+                   help="kaggle (the default), colab or both, a race: the first to give a GPU runs the test; cpu: "
+                        "Colab CPU VMs, one session per job, carried on from a checkpoint (with --resume: its next "
+                        "session). colab, both and cpu spend the owner's units: only with the owner's yes. With "
+                        "--collect: kaggle collects the test's notebook output, else a kept Colab test's")
     a.add_argument("--minutes", type=int, default=120, help="the notebook's time limit")
     a.add_argument("--work", default="finish-test")
     a.add_argument("--keep", action="store_true",
@@ -191,7 +230,8 @@ def main(argv=None) -> int:
                                                            "GPU requests, a look at Kaggle)")
     a.add_argument("--race-hours", type=float, default=72, help="both: give up after this long without a GPU")
     a.add_argument("--colab-minutes", type=int, default=150, help="both: the Colab run's time limit")
-    a.add_argument("--resume", metavar="TEST_ID", help="both: carry on the race of this test in a new job")
+    a.add_argument("--resume", metavar="TEST_ID", help="both: carry on the race of this test in a new job; "
+                                                       "cpu: the CPU run's next session")
     a.add_argument("--kaggle-fresh", action="store_true",
                    help="both, with --resume: the owner's yes to delete the test's notebook while all of it is "
                         "still queued in Kaggle, and push it once, fresh")
@@ -199,7 +239,8 @@ def main(argv=None) -> int:
                    help="both: prefer-bf16 (bf16 GPUs first, a T4's fp16 run counts only if every clip came out "
                         "clean) or race (the first to give a GPU runs it)")
     a.add_argument("--race-status", action="store_true", help="print the test, shot and guides of a race on")
-    a.add_argument("--stop-race", action="store_true", help="stop the race on (--resume starts it again)")
+    a.add_argument("--stop-race", action="store_true", help="stop the race on (--resume starts it again); with "
+                                                            "--backend cpu, the CPU run")
     a.add_argument("--chosen-refs", action="store_true",
                    help="if style_bible/refs lacks the stills, take the candidates chosen in the ledger "
                         "(a test checkout only: nothing is committed or approved)")
@@ -310,6 +351,15 @@ def main(argv=None) -> int:
         from .providers import colab as cb  # noqa: PLC0415
         set_file(os.environ.get("MOCHI_LOG_FILE") or "colab-logs/colab.jsonl")
         cfg, cli = cb.settings(p), cb.ColabCLI()
+        if args.cmd == "colab-sweep" and args.own:
+            try:
+                mine = cli.sessions()                   # the sessions the CLI on this machine opened, by name
+            except FileNotFoundError:
+                print("no colab CLI on this machine: it opened no VM")
+                return 0
+            stopped = [s for s in mine if cli.run(["stop", "-s", s], timeout=300)[0] == 0]
+            print(f"stopped {len(stopped)} of this machine's {len(mine)} Colab VM(s): {', '.join(stopped) or 'none'}")
+            return 0 if len(stopped) == len(mine) else 3
         if args.cmd == "colab-sweep":
             n = cb.stop_gpu_vms(cli, why="found by the end-of-run sweep")
             print("could not list the account's Colab VMs: check the Colab console" if n is None

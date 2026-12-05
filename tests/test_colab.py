@@ -24,13 +24,14 @@ from engine.providers.release import Release
 class FakeColab:
     """Plays the `colab` CLI: one VM is a folder; exec runs the job's worker with stub engines."""
 
-    def __init__(self, root: Path, grant=("A100",), balance=50.0, leftover=()):
+    def __init__(self, root: Path, grant=("A100",), balance=50.0, leftover=(), rate=None):
         self.root, self.grant, self.bal = root, set(grant), balance
         self.vms: dict[str, Path] = {}
         self.left = list(leftover)
         self.calls: list[list[str]] = []
         self.gpu: dict[str, str] = {}
         self.orphans: list[dict] = []
+        self.units_per_hour = rate                         # what `colab usage` says once a VM is up
 
     def run(self, args, timeout=None):
         self.calls.append(args)
@@ -40,11 +41,12 @@ class FakeColab:
         if cmd == "sessions":
             return 0, "\n".join(self.left)
         s = args[args.index("-s") + 1]
-        if cmd == "new":
-            gpu = args[args.index("--gpu") + 1]
+        if cmd == "new":                                   # no --gpu: a CPU VM ("CPU:hm" with --high-mem)
+            gpu = args[args.index("--gpu") + 1] if "--gpu" in args else "CPU" + (":hm" if "--high-mem" in args else "")
             if gpu not in self.grant:
                 return 1, "[colab] Backend rejected accelerator"
             self.vms[s] = self.root / s
+            shutil.rmtree(self.vms[s], ignore_errors=True)     # a new VM is a clean machine, whatever its name
             self.vms[s].mkdir(parents=True)
             self.gpu[s] = gpu
             return 0, "connected"
@@ -61,8 +63,9 @@ class FakeColab:
             return 0, ""
         return 1, f"unknown {args}"
 
-    def assignments(self):
-        return [{"endpoint": k, "accelerator": v} for k, v in self.gpu.items() if k in self.vms] + self.orphans
+    def assignments(self):                                 # Colab names a CPU VM's accelerator NONE
+        return [{"endpoint": k, "accelerator": "NONE" if v.startswith("CPU") else v}
+                for k, v in self.gpu.items() if k in self.vms] + self.orphans
 
     def unassign(self, endpoint):
         self.calls.append(["unassign", endpoint])
@@ -105,6 +108,9 @@ class FakeColab:
 
     def balance(self):
         return self.bal
+
+    def rate(self):
+        return self.units_per_hour
 
     def sessions(self):
         return list(self.left)
