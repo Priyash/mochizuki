@@ -225,6 +225,17 @@ finishing after the race ended comes back with `--collect TEST_ID --backend kagg
 queued version through its API: with your yes, `--resume TEST_ID --kaggle-fresh` (the workflow's `kaggle_fresh`)
 deletes the test's notebook while all of it is still queued and pushes it once, fresh.
 
+`--backend cpu` runs the test on Colab's CPU machines instead, which nobody queues for (your units, about 0.08 an
+hour; only with your yes): slow, many hours a clip, so it goes session after session. Each GitHub job opens one
+CPU VM (`colab.cpu.shapes`: the high-RAM one first, then the standard 2-core, 12 GB one), runs the worker until the
+job is nearly over, and the worker saves a checkpoint after every denoising step and pauses before a step it
+could not finish (its prompts' embeddings and the guide's VACE latents are kept too). The checkpoint goes to the
+release finish-tests as `<test>-resume.tar` with the run's state (`cpu-run.json`), and the job starts the next one,
+whose VM carries on from it: a resumed clip comes out exactly as an unbroken one would. On the CPU the finish
+computes in fp32, its weights kept in bf16 on a machine under 20 GB. It never asks for or stops a GPU, and stops at
+`colab.cpu.max_units` (10), after `max_days`, or after two sessions in a row that moved no step on. Cancelling its
+run stops it (`--stop-race --backend cpu` does the same); `--backend cpu --resume TEST_ID` carries it on.
+
 Its summary gives the GPU seconds per second of film, which prices the whole film. A finish for the film
 itself goes through the ledger: `python -m engine batch --chapter 1 --stage ai_finish --shot 1-05`, then
 `submit` and `collect`; it lands in `films/mochizuki/media/finished/1-05/`.

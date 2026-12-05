@@ -204,15 +204,18 @@ def test_a_variant_finish_is_its_own_job_at_its_own_size(tmp_path):
     assert steps.finish_spec(proj, s, 0, lines, control="lines")["key"] != base["key"]   # each guide its own job
 
 
-def _fake_gpu_stack(calls: dict, gpu_gb: float = 15.0, capability=(7, 5)):
-    """Stand-ins for torch and diffusers that record what the finish engine asks of them (a T4 by default)."""
+def _fake_gpu_stack(calls: dict, gpu_gb: float = 15.0, capability=(7, 5), gpu: bool = True):
+    """Stand-ins for torch and diffusers that record what the finish engine asks of them (a T4 by default;
+    gpu=False: a machine with no GPU, a Colab CPU VM)."""
     import types
     torch = types.ModuleType("torch")
     torch.float16, torch.float32, torch.bfloat16 = "fp16", "fp32", "bf16"
     torch.cuda = types.SimpleNamespace(
-        is_available=lambda: True, get_device_capability=lambda *a: capability,
+        is_available=lambda: gpu, get_device_capability=lambda *a: capability,
         is_bf16_supported=lambda: capability[0] >= 8, memory_allocated=lambda *a: 0,
         get_device_properties=lambda i: types.SimpleNamespace(total_memory=gpu_gb * 2**30))
+    torch.set_num_threads = lambda n: calls.__setitem__("threads", n)
+    torch.get_num_threads = lambda: calls.get("threads", 1)
     torch.device = lambda name: f"device:{name}"
     torch.Generator = lambda dev: types.SimpleNamespace(manual_seed=lambda seed: ("generator", dev, seed))
     import contextlib
@@ -232,6 +235,9 @@ def _fake_gpu_stack(calls: dict, gpu_gb: float = 15.0, capability=(7, 5)):
 
         def enable_group_offload(self, **kw):
             calls["group_offload"] = kw
+
+        def enable_layerwise_casting(self, **kw):
+            calls["layerwise"] = kw
 
     class Pipe:
         _execution_device = "cuda:0"
@@ -270,10 +276,12 @@ def _fake_gpu_stack(calls: dict, gpu_gb: float = 15.0, capability=(7, 5)):
     return torch, d
 
 
-def _finish_engine(monkeypatch, cfg: dict, gguf_in: str = "QuantStack", gpu_gb: float = 15.0, capability=(7, 5)):
+def _finish_engine(monkeypatch, cfg: dict, gguf_in: str = "QuantStack", gpu_gb: float = 15.0, capability=(7, 5),
+                   gpu: bool = True, ram_gb: float = 12.0):
     import sys
     w, calls = _worker(), {}
-    torch, diffusers = _fake_gpu_stack(calls, gpu_gb, capability)
+    torch, diffusers = _fake_gpu_stack(calls, gpu_gb, capability, gpu)
+    monkeypatch.setattr(w, "ram_gb", lambda: ram_gb)
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr(w, "snapshot", lambda model, skip: calls.__setitem__("snapshot", (model, skip)) or "/hf")
@@ -285,7 +293,7 @@ def _finish_engine(monkeypatch, cfg: dict, gguf_in: str = "QuantStack", gpu_gb: 
             return (self.text, dev)
     monkeypatch.setattr(w, "encode_prompts", lambda local, texts, device="cpu": calls.__setitem__(
         "encoded_on", device) or {t: Embeds(t) for t in texts})
-    monkeypatch.setattr(w, "gpu_room_gb", lambda headroom: gpu_gb - headroom)
+    monkeypatch.setattr(w, "gpu_room_gb", lambda headroom: gpu_gb - headroom if gpu else None)  # as the worker's
     monkeypatch.setattr(w, "find_gguf", lambda repo, sub, prefer, room: calls.setdefault("gguf", []).append(
         (repo, room)) or (f"/{repo}.gguf" if gguf_in in repo else None))
     calls["engine"] = w.WanFinish(cfg, "auto", ["a prompt"], "a negative")
@@ -332,6 +340,23 @@ def test_the_small_finish_loads_whole_and_offloads_by_model_on_a_t4(tmp_path, mo
     assert "gguf" not in calls and "transformer" not in calls["pipeline"][1]
     assert calls["model_offload"] and "group_offload" not in calls and calls["encoded_on"] == "cpu"
     assert calls["scheduler"] == ("unipc", {"flow_shift": 3.0})
+
+
+def test_with_no_gpu_the_finish_runs_on_the_cpu_in_fp32_maths_and_can_be_resumed(tmp_path, monkeypatch):
+    import os
+    proj = copy_project(tmp_path)
+    calls = _finish_engine(monkeypatch, steps.finish_config(proj), gpu=False, ram_gb=12.0)   # a 12 GB Colab CPU VM
+    e = calls["engine"]
+    assert e.resumable and type(e.pipe).__name__.startswith("Resumable")
+    assert "model_offload" not in calls and "pipeline_to" not in calls and "group_offload" not in calls
+    assert calls["pipeline"][1]["torch_dtype"] == "fp32" and calls["encoded_on"] == "cpu"
+    assert calls["layerwise"] == {"storage_dtype": "bf16", "compute_dtype": "fp32"}     # bf16 weights: it fits
+    assert calls["threads"] == (os.cpu_count() or 1)
+    roomy = _finish_engine(monkeypatch, steps.finish_config(proj), gpu=False, ram_gb=51.0)   # the high-RAM VM
+    assert "layerwise" not in roomy and roomy["pipeline"][1]["torch_dtype"] == "fp32"
+    big = _finish_engine(monkeypatch, steps.finish_config(proj, "ai_finish_720"), gpu=False, ram_gb=51.0)
+    assert big["single_file"][1]["quantization_config"] == ("gguf", "fp32") and "layerwise" not in big
+    assert big["gguf"][0][1] is None                                       # no GPU to size the GGUF by
 
 
 def test_no_gguf_anywhere_is_a_clear_error(tmp_path, monkeypatch):

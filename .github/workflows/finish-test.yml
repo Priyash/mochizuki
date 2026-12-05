@@ -8,6 +8,9 @@
 #           started it. A race outlives its job: the job starts the next one (resume) before its time is up.
 #           Each finish comes back beside its guide and the 3D render, with a middle frame beside its
 #           stills, on the release finish-tests.
+#           cpu (the owner's units, 0.08 an hour or so; the owner's yes, 5 Dec): Colab CPU VMs, which nobody
+#           queues for: one session per job, the worker carried on from a checkpoint after every denoising step,
+#           and the job starts the next one (resume) until every clip is made. Never asks for or stops a GPU.
 # Never touches the ledger or the state branch.
 name: finish-test
 on:
@@ -20,9 +23,9 @@ on:
         description: "Finish engines, comma-separated: ai_finish (Wan VACE 1.3B, 832x480), ai_finish_720 (14B, 1280x720)"
         default: "ai_finish"
       backend:
-        description: "kaggle (free), colab, or both: a race, the first to give a GPU runs it (colab and both: the owner's units, only with the owner's yes)"
+        description: "kaggle (free), colab, both: a race, the first to give a GPU runs it, or cpu: Colab CPU VMs, session after session (colab, both and cpu: the owner's units, only with the owner's yes)"
         type: choice
-        options: [kaggle, colab, both]
+        options: [kaggle, colab, both, cpu]
         default: kaggle
       controls:
         description: "Guides to finish from, one finish each"
@@ -53,7 +56,7 @@ on:
         description: "both: the Colab run's time limit, minutes"
         default: "150"
       resume:
-        description: "both: carry on the race of this test id (the race sets it when its job's time is up)"
+        description: "both: carry on the race of this test id; cpu: the CPU run's next session (each sets it when its job's time is up)"
         default: ""
       kaggle_fresh:
         description: "both, with resume: the owner's yes to delete the test's notebook while all of it is queued in Kaggle, and push it once, fresh"
@@ -159,8 +162,8 @@ jobs:
           key: ${{ steps.render-cache.outputs.cache-primary-key }}
       - name: The ledger (read here only, to find the chosen stills if they are not approved yet)
         run: if [ -f "state/$(basename "$LEDGER")" ]; then cp "state/$(basename "$LEDGER")" "$LEDGER"; fi
-      - name: Colab CLI and sign-in (a race asks Colab for its GPU)
-        if: inputs.backend == 'both' && inputs.collect == ''
+      - name: Colab CLI and sign-in (a race asks Colab for its GPU, a CPU run for its CPU VM)
+        if: (inputs.backend == 'both' || inputs.backend == 'cpu') && inputs.collect == ''
         env:
           COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
         run: |
@@ -192,6 +195,23 @@ jobs:
             if [ "${{ inputs.backend }}" = "kaggle" ]; then b="--backend kaggle"; fi
             python -m engine finish-test --collect "${{ inputs.collect }}" $b --work finish-work | tee finish-test.txt
             exit 0
+          fi
+          if [ "${{ inputs.backend }}" = "cpu" ]; then
+            set +e
+            if [ -n "${{ inputs.resume }}" ]; then
+              python -m engine finish-test --backend cpu --resume "${{ inputs.resume }}" --work finish-work \
+                | tee finish-test.txt
+            else
+              python -m engine finish-test "$SHOT" --engine "${{ inputs.engine }}" --controls "${{ inputs.controls }}" \
+                --backend cpu --work finish-work --chosen-refs | tee finish-test.txt
+            fi
+            code=${PIPESTATUS[0]}
+            set -e
+            if [ "$code" = "4" ]; then                   # not finished yet: the next job's session carries on
+              echo "continue=$(cat finish-work/race-continue.txt)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            exit "$code"
           fi
           if [ "${{ inputs.backend }}" = "both" ]; then
             set +e
@@ -225,21 +245,27 @@ jobs:
         env:
           COLAB_AUTH: adc
         run: python -m engine colab-sweep
-      - name: A cancelled race stays stopped (colab-run would carry it on otherwise)
-        if: cancelled() && inputs.backend == 'both' && inputs.collect == ''
+      - name: Stop this job's own Colab CPU VM if it is still up (a cut-off session)
+        # Only the VMs the colab CLI on this runner opened: never a GPU VM, nor one the owner opened by hand.
+        if: always() && inputs.backend == 'cpu' && inputs.collect == ''
+        env:
+          COLAB_AUTH: adc
+        run: python -m engine colab-sweep --own
+      - name: A cancelled race or CPU run stays stopped (nothing carries it on otherwise)
+        if: cancelled() && (inputs.backend == 'both' || inputs.backend == 'cpu') && inputs.collect == ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python -m engine finish-test --stop-race --work finish-work
+        run: python -m engine finish-test --stop-race --backend "${{ inputs.backend }}" --work finish-work
       - name: Forget the Colab sign-in
         if: always()
         run: rm -f "$HOME/.config/gcloud/application_default_credentials.json"
-      - name: The race carries on in a new job
+      - name: The race (or the CPU run) carries on in a new job
         if: success() && steps.finish.outputs.continue != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api -X POST "repos/${{ github.repository }}/actions/workflows/finish-test.yml/dispatches" -f ref=main \
-            -f "inputs[backend]=both" -f "inputs[resume]=${{ steps.finish.outputs.continue }}" \
+            -f "inputs[backend]=${{ inputs.backend }}" -f "inputs[resume]=${{ steps.finish.outputs.continue }}" \
             -f "inputs[shot]=$SHOT" -f "inputs[size]=$SIZE" -f "inputs[controls]=${{ inputs.controls }}"
       - name: Summary
         if: always()

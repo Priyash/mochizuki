@@ -22,6 +22,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -176,7 +177,9 @@ def pick_dtype(name: str):
         return torch.bfloat16
     if name == "fp32":
         return torch.float32
-    if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8:
+    if not torch.cuda.is_available():
+        return torch.float32      # a CPU: fp16 there is slow and overflows (a finish may keep its weights in bf16)
+    if torch.cuda.get_device_capability()[0] >= 8:
         return torch.bfloat16
     return torch.float16          # T4 (Turing) has no native bf16
 
@@ -569,6 +572,292 @@ def vace_gguf(g: dict, local: str, dtype, room: float | None):
         subfolder="transformer", torch_dtype=dtype)
 
 
+# ---------------------------------------------------------------- resumable jobs (a CPU, session after session)
+# On a CPU one finish takes far longer than a VM lives, so it runs in sessions: after each denoising step the job
+# saves a checkpoint in <out>/resume (seeded from <inputs>/resume, the last session's), and before a step (or the
+# decoding after the last) that would not end before this session's deadline it stops, Paused. The runner carries
+# <out>/resume to the next session's inputs.
+RESUME_DIR: Path | None = None   # set by run(): <out>/resume
+DEADLINE: float | None = None    # set by run(): when this session's worker must have stopped
+PACK = "MOCHI-PACK"              # in a log line: the Colab job packs <out> now, a checkpoint was just saved
+
+
+class Paused(Exception):  # noqa: N818 - not an error: the job carries on in the next session
+    """A resumable job stopped before this session's deadline; its checkpoint carries it on in the next one."""
+
+    def __init__(self, info: dict):
+        super().__init__(f"paused after step {info.get('steps_done')}/{info.get('steps')} of clip "
+                         f"{int(info.get('segment', 0)) + 1}/{info.get('segments', 1)}")
+        self.info = info
+
+
+def ram_gb() -> float:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    except (ValueError, OSError, AttributeError):
+        return 0.0
+
+
+def _write_aside(path: Path, write) -> None:
+    """Write `path` whole or not at all: to path.part, then swapped in."""
+    part = path.with_name(path.name + ".part")
+    write(part)
+    os.replace(part, path)
+
+
+_SKIP = object()
+
+
+def sampler_state(s) -> dict:
+    """What a sampler carries from one step to the next (UniPC: its last model outputs, the last sample, the step
+    index), on the CPU. Its settings (the config) stay out: each session sets the sampler up the same way."""
+    import torch  # noqa: PLC0415
+
+    def keep(v):
+        if v is None or isinstance(v, (bool, int, float, str)):
+            return v
+        if isinstance(v, torch.Tensor):
+            return v.detach().to("cpu").clone()
+        if isinstance(v, (list, tuple)):
+            items = [keep(x) for x in v]
+            if any(x is _SKIP for x in items):
+                return _SKIP
+            return tuple(items) if isinstance(v, tuple) else items
+        return _SKIP
+
+    out = {}
+    for k, v in vars(s).items():
+        if k in ("_internal_dict", "config"):
+            continue
+        c = keep(v)
+        if c is not _SKIP:
+            out[k] = c
+    return out
+
+
+def restore_sampler(s, state: dict, device) -> None:
+    """Put a checkpoint's sampler state back, after the call has set its timesteps (which resets it). A tensor goes
+    where the fresh one of the same name is, else to `device`."""
+    import torch  # noqa: PLC0415
+
+    def put(v, like=None):
+        if isinstance(v, torch.Tensor):
+            return v.to(like.device if isinstance(like, torch.Tensor) else device)
+        if isinstance(v, list):
+            return [put(x) for x in v]
+        if isinstance(v, tuple):
+            return tuple(put(x) for x in v)
+        return v
+
+    for k, v in state.items():
+        s.__dict__[k] = put(v, s.__dict__.get(k))
+
+
+def make_resumable(pipe) -> None:
+    """Turns `pipe` (a diffusers Wan pipeline) into one whose next call skips its first `_mochi_skip` denoising steps,
+    whose result comes from a checkpoint, and notes when each step it runs starts (`_mochi_t0`). The Wan pipelines'
+    loop reads `self.interrupt` once at the top of each step and skips the step when it is true."""
+    base = type(pipe)
+    if getattr(base, "_mochi_resumable", False):
+        return
+
+    class Resumable(base):  # type: ignore[valid-type, misc]
+        _mochi_resumable = True
+
+        @property
+        def interrupt(self):
+            d = self.__dict__
+            if d.get("_mochi_skip", 0) > 0:
+                d["_mochi_skip"] -= 1
+                return True
+            d["_mochi_t0"] = time.time()
+            return self._interrupt
+
+    Resumable.__name__ = Resumable.__qualname__ = f"Resumable{base.__name__}"
+    pipe.__class__ = Resumable
+
+
+class Checkpoint:
+    """A resumable job's progress in RESUME_DIR/<job>: the clips (segments) it has finished, as frames, and for the
+    one under way its denoising steps done, the latents after the last of them and the sampler's state (one file,
+    so they always agree), and the guide's VACE latents (a VAE pass a CPU takes minutes over). Every file is written
+    aside and swapped in whole: a session cut off mid-write keeps the last whole checkpoint. A checkpoint made with
+    other settings (model, steps, size, seed) is dropped: its steps would not fit this run's."""
+
+    def __init__(self, root: Path, key: str, fingerprint: str):
+        self.key, self.fingerprint = key, fingerprint
+        self.dir = root / re.sub(r"[^\w.-]", "_", key)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        st = self.state()
+        if st and st.get("fingerprint") != fingerprint:
+            log(f"{key}: its checkpoint was made with other settings; it starts afresh", event="resume.dropped",
+                level="warn")
+            self.clear()
+            st = {}
+        if not st:
+            self._put_state({"fingerprint": fingerprint, "segment": 0, "steps_done": 0, "step_seconds": []})
+
+    def state(self) -> dict:
+        try:
+            return json.loads((self.dir / "state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _put_state(self, st: dict) -> None:
+        _write_aside(self.dir / "state.json", lambda p: p.write_text(json.dumps(st), encoding="utf-8"))
+
+    def _update(self, **kw) -> None:
+        st = self.state()
+        st.update(kw)
+        self._put_state(st)
+
+    def clear(self) -> None:
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.dir.mkdir(parents=True, exist_ok=True)
+
+    def _save(self, obj, name: str) -> None:
+        import torch  # noqa: PLC0415
+        _write_aside(self.dir / name, lambda p: torch.save(obj, p))
+
+    def _load(self, name: str):
+        import torch  # noqa: PLC0415
+        f = self.dir / name
+        return torch.load(f, map_location="cpu", weights_only=True) if f.exists() else None
+
+    def segment(self, n: int):
+        """Clip n's frames (uint8), if an earlier session finished it."""
+        import numpy as np  # noqa: PLC0415
+        f = self.dir / f"seg{n}.npy"
+        return np.load(f) if f.exists() else None
+
+    def save_segment(self, n: int, frames) -> None:
+        import numpy as np  # noqa: PLC0415
+
+        def write(p):
+            with open(p, "wb") as fh:
+                np.save(fh, frames)
+        _write_aside(self.dir / f"seg{n}.npy", write)
+        for name in (f"seg{n}-steps.pt", f"seg{n}-cond.pt"):
+            (self.dir / name).unlink(missing_ok=True)
+        self._update(segment=n + 1, steps_done=0)
+
+    def steps(self, n: int) -> tuple[int, object, dict | None]:
+        """(steps done, the latents after them, the sampler's state) of clip n; (0, None, None) to start it."""
+        c = self._load(f"seg{n}-steps.pt")
+        if not c:
+            return 0, None, None
+        return int(c["steps_done"]), c["latents"], c["sampler"]
+
+    def save_steps(self, n: int, k: int, latents, sampler: dict, seconds: list[float]) -> None:
+        self._save({"steps_done": k, "latents": latents.detach().to("cpu").clone(), "sampler": sampler},
+                   f"seg{n}-steps.pt")
+        self._update(segment=n, steps_done=k, step_seconds=[round(s, 1) for s in seconds[-20:]])
+
+    def note(self, **kw) -> None:
+        """Facts for whoever reads the checkpoint (the runner's progress report): the clip's steps and segments."""
+        self._update(**kw)
+
+    def cond(self, n: int):
+        return self._load(f"seg{n}-cond.pt")
+
+    def save_cond(self, n: int, latents) -> None:
+        self._save(latents.detach().to("cpu").clone(), f"seg{n}-cond.pt")
+
+
+def run_resumable(pipe, kwargs: dict, ck: Checkpoint, n: int, segments: int, steps: int):
+    """One clip of a resumable job: its denoising steps from the checkpoint on, a checkpoint after each, and Paused
+    when the next step, or the decoding after the last, would not end before this session's DEADLINE. The steps the
+    checkpoint holds are skipped: their latents go in as the call's starting latents, and the sampler's state is put
+    back once the call has set its timesteps. The guide's VACE latents come from the checkpoint too once made."""
+    done, latents, sampler = ck.steps(n)
+    times = [float(x) for x in ck.state().get("step_seconds") or []]   # earlier sessions' steps: the first estimate
+    ran: list[float] = []
+    ck.note(steps=steps, segments=segments)
+
+    def info(k: int) -> dict:
+        own = ran or times
+        return {"segment": n, "segments": segments, "steps_done": k, "steps": steps,
+                "step_seconds": round(sum(own) / len(own), 1) if own else None}
+
+    def guard(k: int) -> None:
+        """Stop here if the next step (or the decoding, after the last) would not end in this session."""
+        if DEADLINE is None or not times:
+            return
+        est = max(times[-3:])
+        need = (est if k >= steps else est * 1.25) + 120      # the decoding is about a step's time on a CPU
+        if time.time() + need > DEADLINE:
+            raise Paused(info(k))
+
+    def on_step(p, i, t, kw):
+        k = i + 1
+        took = time.time() - p.__dict__.get("_mochi_t0", time.time())
+        times.append(took)
+        ran.append(took)
+        ck.save_steps(n, k, kw["latents"], sampler_state(p.scheduler), times)
+        log(f"{ck.key}: step {k}/{steps} of clip {n + 1}/{segments} in {took:.0f} s, checkpoint saved {PACK}",
+            event="step.done", step=k, steps=steps, seconds=round(took))
+        guard(k)
+        return {}
+
+    guard(done)
+    sched = pipe.scheduler
+    if done:
+        log(f"{ck.key}: clip {n + 1}/{segments} resumes after step {done}/{steps}", event="resume.steps", step=done)
+        pipe.__dict__["_mochi_skip"] = done
+        kwargs = {**kwargs, "latents": latents}
+        set_timesteps = sched.set_timesteps
+
+        def resumed_timesteps(*a, **k):
+            set_timesteps(*a, **k)
+            restore_sampler(sched, sampler or {}, pipe._execution_device)
+        sched.set_timesteps = resumed_timesteps
+    cond = ck.cond(n)
+    prepare = pipe.prepare_video_latents
+
+    def cached_prepare(*a, **k):
+        if cond is not None:
+            return cond.to(pipe._execution_device)
+        t0 = time.time()
+        out = prepare(*a, **k)
+        ck.save_cond(n, out)
+        log(f"{ck.key}: the guide's VACE latents made in {time.time() - t0:.0f} s and kept {PACK}",
+            event="resume.cond", seconds=round(time.time() - t0))
+        return out
+    pipe.prepare_video_latents = cached_prepare
+    try:
+        return pipe(**kwargs, callback_on_step_end=on_step, callback_on_step_end_tensor_inputs=["latents"])
+    finally:
+        pipe.__dict__.pop("_mochi_skip", None)
+        pipe.__dict__.pop("prepare_video_latents", None)
+        sched.__dict__.pop("set_timesteps", None)
+
+
+def cached_embeds(model: str, texts: list[str]) -> dict | None:
+    """Prompt embeddings an earlier session of a resumable run saved (RESUME_DIR/embeds), if it has all of them:
+    then the text encoder is neither downloaded nor loaded again."""
+    import torch  # noqa: PLC0415
+    if RESUME_DIR is None:
+        return None
+    out = {}
+    for text in dict.fromkeys(texts):
+        f = RESUME_DIR / "embeds" / (hashlib.sha1(f"{model}\n{text}".encode()).hexdigest()[:20] + ".pt")
+        if not f.exists():
+            return None
+        out[text] = torch.load(f, map_location="cpu", weights_only=True)
+    return out
+
+
+def save_embeds(model: str, embeds: dict) -> None:
+    import torch  # noqa: PLC0415
+    if RESUME_DIR is None:
+        return
+    d = RESUME_DIR / "embeds"
+    d.mkdir(parents=True, exist_ok=True)
+    for text, e in embeds.items():
+        _write_aside(d / (hashlib.sha1(f"{model}\n{text}".encode()).hexdigest()[:20] + ".pt"),
+                     lambda p, e=e: torch.save(e, p))
+
+
 class WanFinish:
     """The AI finish: repaints a shot's 3D render in the look of its reference stills, guided by the
     render's depth or lines (Wan VACE, video-to-video). The guide keeps the camera, staging, timing and
@@ -580,6 +869,10 @@ class WanFinish:
         and the prompts encoded there first: the stills engine's way, proven on Colab's A100s;
       - offload "group" (the 14B on a T4 or an L4): the model waits in the machine's memory and goes to
         the GPU a block at a time: at 720p the activations alone fill most of a T4;
+      - no GPU at all (a Colab CPU VM): everything on the CPU in fp32 maths, the weights kept in bf16 when the
+        machine has under 20 GB of memory (cpu_storage: "bf16" or "fp32" sets it), every core working. A CPU
+        takes many hours over one clip, so the job is resumable (run_resumable): a checkpoint after each step,
+        and it pauses before this session's time is up; the prompts' embeddings are kept for the next session;
       - else: each model to the GPU while it works (model CPU offload).
 
     Not yet run on a GPU: the first Kaggle or Colab run is its test (AGENTS.md: one shot first)."""
@@ -590,10 +883,22 @@ class WanFinish:
         self.cfg, self.torch = cfg, torch
         dtype = pick_dtype(dtype_name)
         g = cfg.get("transformer_gguf")
+        cpu = not torch.cuda.is_available()
+        self.resumable = bool(cpu or cfg.get("resumable"))
         whole = big_gpu(cfg)
         group = not whole and cfg.get("offload") == "group" and torch.cuda.is_available()
-        local = snapshot(cfg["model"], skip=["transformer"] if g else [])
-        self.embeds = encode_prompts(local, prompts + [negative], "cuda" if whole else "cpu")
+        if cpu:
+            torch.set_num_threads(max(1, os.cpu_count() or 1))
+        texts = prompts + [negative]
+        self.embeds = cached_embeds(cfg["model"], texts) if self.resumable else None
+        local = snapshot(cfg["model"], skip=(["transformer"] if g else []) + (["text_encoder"] if self.embeds else []))
+        if self.embeds is None:
+            self.embeds = encode_prompts(local, texts, "cuda" if whole else "cpu")
+            if self.resumable:
+                save_embeds(cfg["model"], self.embeds)
+                log(f"the prompt embeddings kept for the next session {PACK}", event="resume.embeds")
+        else:
+            log(f"{len(self.embeds)} prompt embedding(s) from the last session")
         kwargs = {"vae": AutoencoderKLWan.from_pretrained(local, subfolder="vae", torch_dtype=torch.float32),
                   "text_encoder": None, "tokenizer": None, "torch_dtype": dtype}
         if g:
@@ -613,6 +918,14 @@ class WanFinish:
                                                        num_blocks_per_group=int(cfg.get("blocks_per_group", 1)))
             self.pipe.vae.to(gpu)
             placed = f"offloaded by groups of {cfg.get('blocks_per_group', 1)} block(s)"
+        elif cpu:
+            ram = ram_gb()
+            storage = cfg.get("cpu_storage") or ("bf16" if ram < 20 else "fp32")
+            if storage == "bf16" and not g and dtype == torch.float32:   # each layer cast up only while it works
+                self.pipe.transformer.enable_layerwise_casting(storage_dtype=torch.bfloat16,
+                                                               compute_dtype=torch.float32)
+            placed = (f"on the CPU ({torch.get_num_threads()} threads, {ram:.0f} GB), weights "
+                      f"{'GGUF' if g else storage}, maths {str(dtype).replace('torch.', '')}")
         else:
             self.pipe.enable_model_cpu_offload()
             placed = "offloaded model by model"
@@ -621,6 +934,8 @@ class WanFinish:
         except Exception:  # noqa: BLE001 - tiling is an optimisation only
             pass
         self.pipe.set_progress_bar_config(disable=True)
+        if self.resumable:
+            make_resumable(self.pipe)
         self.negative = negative
         used = torch.cuda.memory_allocated() / 2**30 if torch.cuda.is_available() else 0.0
         log(f"finish engine: {cfg['model']} {dtype}, {placed}, {cfg.get('steps', 30)} steps, "
@@ -633,28 +948,46 @@ class WanFinish:
         segs = wan_segments(job["seconds"], fps, c["max_frames"])
         guide = guide_frames(inputs / job["control"], sum(segs) - (len(segs) - 1), w, h, fps)
         refs = [letterbox(inputs / r, w, h) for r in job.get("refs", [])[: int(c.get("max_refs", 2))]]
+        steps = int(c.get("steps", 30))
+        ck = None
+        if self.resumable and RESUME_DIR is not None:
+            fingerprint = hashlib.sha1(json.dumps([c["model"], steps, w, h, fps, segs, c.get("guidance_scale", 5.0),
+                                                   c.get("flow_shift"), c.get("scheduler"), seed_for(job["key"])],
+                                                  sort_keys=True).encode()).hexdigest()[:16]
+            ck = Checkpoint(RESUME_DIR, job["key"], fingerprint)
         clips, start, last = [], 0, None
         for n, frames in enumerate(segs):
-            extra = [last] if last is not None else []   # a chained clip also sees where the last one ended
-            dev = self.pipe._execution_device          # the pipeline moves given embeddings in dtype only
-            with torch.inference_mode():
-                video = self.pipe(video=guide[start:start + frames], reference_images=(refs + extra) or None,
-                                  prompt_embeds=self.embeds[job["prompt"]].to(dev),
-                                  negative_prompt_embeds=self.embeds[self.negative].to(dev),
-                                  height=h, width=w, num_frames=frames,
-                                  num_inference_steps=c.get("steps", 30), guidance_scale=c.get("guidance_scale", 5.0),
-                                  conditioning_scale=c.get("conditioning_scale", 1.0),
-                                  generator=torch.Generator("cpu").manual_seed(seed_for(job["key"]) + n),
-                                  output_type="np").frames[0]
-            check_not_blank(video, "finish")
-            video = (np.clip(video, 0, 1) * 255).round().astype("uint8")
+            video = ck.segment(n) if ck is not None else None     # a clip an earlier session finished
+            if video is None:
+                extra = [last] if last is not None else []   # a chained clip also sees where the last one ended
+                dev = self.pipe._execution_device          # the pipeline moves given embeddings in dtype only
+                kwargs = {"video": guide[start:start + frames], "reference_images": (refs + extra) or None,
+                          "prompt_embeds": self.embeds[job["prompt"]].to(dev),
+                          "negative_prompt_embeds": self.embeds[self.negative].to(dev),
+                          "height": h, "width": w, "num_frames": frames, "num_inference_steps": steps,
+                          "guidance_scale": c.get("guidance_scale", 5.0),
+                          "conditioning_scale": c.get("conditioning_scale", 1.0),
+                          "generator": torch.Generator("cpu").manual_seed(seed_for(job["key"]) + n),
+                          "output_type": "np"}
+                with torch.inference_mode():
+                    res = run_resumable(self.pipe, kwargs, ck, n, len(segs), steps) if ck else self.pipe(**kwargs)
+                video = res.frames[0]
+                check_not_blank(video, "finish")
+                video = (np.clip(video, 0, 1) * 255).round().astype("uint8")
+                if ck is not None:
+                    ck.save_segment(n, video)
             clips.append(video if n == 0 else video[1:])
             last = _image(video[-1])
             start += frames - 1
         full = np.concatenate(clips, axis=0)
         write_video(full, out, fps, crf=c.get("crf", 10))
-        return {"frames": int(full.shape[0]), "segments": segs, "fps": fps, "width": w, "height": h,
+        info = {"frames": int(full.shape[0]), "segments": segs, "fps": fps, "width": w, "height": h,
                 "seed": seed_for(job["key"]), "refs": len(refs)}
+        if ck is not None:
+            secs = [float(x) for x in ck.state().get("step_seconds") or []]
+            info["step_seconds"] = round(sum(secs) / len(secs), 1) if secs else None
+            shutil.rmtree(ck.dir, ignore_errors=True)       # the clip is made: its checkpoint has done its work
+        return info
 
 
 def _image(arr):
@@ -899,13 +1232,17 @@ def free_engine(engine) -> None:
 
 
 def run(manifest: Path, inputs: Path, out: Path, engine_set: str, expect_batch: str | None = None) -> dict:
-    global LOG_FILE
+    global LOG_FILE, RESUME_DIR, DEADLINE
     t0 = time.time()
     m = json.loads(manifest.read_text(encoding="utf-8"))
     out.mkdir(parents=True, exist_ok=True)
     LOG_FILE = out / "worker.jsonl"
     log(f"batch {m['batch_id']}: {len(m['jobs'])} job(s)", event="batch.start", batch=m["batch_id"],
         jobs=len(m["jobs"]), stage=m.get("stage"), engines=engine_set)
+    RESUME_DIR = out / "resume"                            # a resumable job's checkpoint (run_resumable) ...
+    if (inputs / "resume").is_dir():                       # ... carried on from the last session's
+        shutil.copytree(inputs / "resume", RESUME_DIR, dirs_exist_ok=True)
+        log("carrying on from the last session's checkpoint", event="resume.found")
     # finished: False until the last save, so a run the machine killed (out of memory, say) is told apart from
     # one that stopped on its own; loading and running name what it was doing when it was killed.
     results = {"batch_id": m["batch_id"], "engine_set": engine_set, "started": t0, "jobs": {},
@@ -924,13 +1261,15 @@ def run(manifest: Path, inputs: Path, out: Path, engine_set: str, expect_batch: 
         return results
     save()                                                 # from the start: a run killed before any job says so
     deadline = t0 + float(m.get("deadline_seconds", 10 * 3600))
+    DEADLINE = deadline
+    paused = False
     groups: dict[str, list[dict]] = {}
     for job in m["jobs"]:
         name = job.get("engine") or ("keyframe" if job["kind"] == "ref" and job.get("refs")
                                      else KIND_TO_ENGINE.get(job["kind"]) or job.get("model"))
         groups.setdefault(name, []).append(job)
     for name, jobs in groups.items():
-        if time.time() + 600 > deadline:
+        if paused or time.time() + 600 > deadline:
             break
         g0 = time.time()
         results["loading"] = {"engine": name, "jobs": [j["key"] for j in jobs]}
@@ -987,6 +1326,12 @@ def run(manifest: Path, inputs: Path, out: Path, engine_set: str, expect_batch: 
                 broken = 0
                 if est > 0 and took > factor * est:
                     slow += 1
+            except Paused as e:                            # a resumable job: the next session carries it on
+                results["jobs"][job["key"]] = {"ok": False, "paused": True, "gpu_seconds": time.time() - j0,
+                                               **e.info}
+                log(f"{job['key']} {e}: this session's time is nearly up, the next one carries it on",
+                    event="job.paused", key=job["key"], steps_done=e.info.get("steps_done"))
+                paused = True
             except Exception as e:  # noqa: BLE001
                 oom = "out of memory" in str(e).lower()
                 results["jobs"][job["key"]] = {"ok": False, "error": repr(e)[:800], "oom": oom,
@@ -1002,6 +1347,8 @@ def run(manifest: Path, inputs: Path, out: Path, engine_set: str, expect_batch: 
                     free_engine(None)
             results.pop("running", None)
             save()
+            if paused:                                     # no time left in this session for anything else
+                break
         free_engine(engine)
         engine = None
     results["finished"] = True

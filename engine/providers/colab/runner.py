@@ -60,7 +60,7 @@ def pack():
 p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
 for line in p.stdout:                       # streaming keeps the CLI's exec alive and shows progress
     print(line.rstrip(), flush=True)
-    if " ok in " in line or " failed: " in line:
+    if " ok in " in line or " failed: " in line or "MOCHI-PACK" in line:   # a job done, or a checkpoint saved
         pack()
 code = p.wait()
 print(f"[job] worker exit code {code}", flush=True)
@@ -96,6 +96,7 @@ def stop_gpu_vms(cli, keep: set | None = None, why: str = "left behind") -> int 
 
 
 GPU_RETRY_SECONDS = 120          # between rounds of GPU requests, when the runner keeps asking
+CPU = "CPU"                      # in colab.gpus: a CPU VM (no --gpu), for a finish run session after session
 
 
 def gpu_wait_seconds(cfg: dict, now: float | None = None) -> float:
@@ -122,22 +123,31 @@ def run_remote(cli: ColabCLI, cfg: dict, session: str, inputs_tgz: Path, batch_i
 
     The result says what really happened, including GPU VMs that came up after their request had
     given up ("late_vms": they are stopped, but they ran and may have billed) and whether the
-    account's VMs could be checked at all ("vms_unchecked")."""
+    account's VMs could be checked at all ("vms_unchecked"), and the rate Colab bills the VM at
+    ("units_per_hour", read once it is up).
+
+    A CPU VM ("CPU" in cfg["gpus"]) is asked for without --gpu. A run of CPU VMs alone never stops
+    the account's GPU VMs: a CPU request leaves no late GPU VM, and the CPU run is not the Colab
+    runner (it runs beside it; docs: finish-test --backend cpu)."""
     gpu = None
     tried: list[str] = []
     late, unchecked, rounds = 0, False, 0
-    before = {a["endpoint"] for a in (cli.assignments() or [])}
+    cpu_only = all(str(g).upper() == CPU for g in cfg["gpus"])
+    before = {a["endpoint"] for a in (cli.assignments() or [])} if not cpu_only else set()
     ask_until = time.time() + max(0.0, float(gpu_wait or 0))
     while gpu is None:
         rounds, tried = rounds + 1, []
         for g in cfg["gpus"]:
             hm = ["--high-mem"] if g in cfg.get("high_mem_gpus", []) else []
-            code, out = cli.run(["new", "-s", session, "--gpu", g, *hm], timeout=2400)
+            kind = [] if str(g).upper() == CPU else ["--gpu", g]
+            code, out = cli.run(["new", "-s", session, *kind, *hm], timeout=2400)
             if code == 0:
                 gpu = g
                 break
             last = _ANSI.sub("", out.strip().splitlines()[-1]) if out.strip() else str(code)
             tried.append(_redact(f"{g}: {last}")[:200])  # colours off first: Colab's answer fits the 200
+            if cpu_only:
+                continue
             n = stop_gpu_vms(cli, keep=before, why=f"that came up after the {g} request gave up")
             late, unchecked = late + (n or 0), unchecked or n is None
         if gpu is None and time.time() + GPU_RETRY_SECONDS < ask_until:
@@ -154,11 +164,14 @@ def run_remote(cli: ColabCLI, cfg: dict, session: str, inputs_tgz: Path, batch_i
             error += f" ({late} GPU VM(s) came up late and were stopped)"
         return {"ok": False, "gpu": None, "late_vms": late, "vms_unchecked": unchecked, "error": error}
     t0 = time.time()
-    _log(f"session {session} on {gpu}", event="vm.granted", session=session, gpu=gpu)
+    rate = cli.rate()
+    _log(f"session {session} on {gpu}" + (f", billed {rate} units/h" if rate is not None else ""),
+         event="vm.granted", session=session, gpu=gpu, units_per_hour=rate)
     try:
         code, out = cli.run(["upload", "-s", session, str(inputs_tgz), "/content/in.tar.gz"], timeout=1800)
         if code != 0:
-            return {"ok": False, "gpu": gpu, "late_vms": late, "error": f"upload failed: {out[-300:]}"}
+            return {"ok": False, "gpu": gpu, "late_vms": late, "units_per_hour": rate,
+                    "error": f"upload failed: {out[-300:]}"}
         job = inputs_tgz.parent / "colab_job.py"
         job.write_text(JOB)
         deadline = time.time() + _wait_cap(cfg)
@@ -180,12 +193,12 @@ def run_remote(cli: ColabCLI, cfg: dict, session: str, inputs_tgz: Path, batch_i
         if "MOCHI-DONE" not in tail:
             # The job re-packs its outputs after every finished job: fetch what it made so far.
             partial = salvage(cli, session, out_tgz)
-            return {"ok": False, "partial": partial, "gpu": gpu, "late_vms": late,
+            return {"ok": False, "partial": partial, "gpu": gpu, "late_vms": late, "units_per_hour": rate,
                     "error": f"job did not finish (exit {code}): {tail[-600:]}", "seconds": time.time() - t0}
         if not _download(cli, session, out_tgz):
-            return {"ok": False, "gpu": gpu, "late_vms": late, "error": "download failed twice",
-                    "seconds": time.time() - t0}
-        return {"ok": True, "gpu": gpu, "late_vms": late, "seconds": time.time() - t0}
+            return {"ok": False, "gpu": gpu, "late_vms": late, "units_per_hour": rate,
+                    "error": "download failed twice", "seconds": time.time() - t0}
+        return {"ok": True, "gpu": gpu, "late_vms": late, "units_per_hour": rate, "seconds": time.time() - t0}
     finally:
         code, out = cli.run(["stop", "-s", session], timeout=300)
         _log(
@@ -195,8 +208,9 @@ def run_remote(cli: ColabCLI, cfg: dict, session: str, inputs_tgz: Path, batch_i
             session=session,
         )
         # Anything still up now bills for nothing: a GPU granted late while this one ran, or this
-        # one if `stop` failed.
-        stop_gpu_vms(cli, keep=before, why="still running after the batch")
+        # one if `stop` failed. (Not after a CPU run: it asked for no GPU, and runs beside the runner.)
+        if not cpu_only:
+            stop_gpu_vms(cli, keep=before, why="still running after the batch")
 
 
 def _download(cli, session: str, out_tgz: Path, tries: int = 2, timeout: int = 3600) -> bool:
@@ -412,7 +426,8 @@ def run_inputs(cli: ColabCLI, cfg: dict, data: Path, batch_id: str, work: Path, 
         return None, r["error"]
     after = cli.balance()
     usage = {"vm_seconds": round(r.get("seconds", 0) + 120), "gpu": r.get("gpu"),
-             "units_used": round(bal - after, 2) if after is not None else None}
+             "units_used": round(bal - after, 2) if after is not None else None,
+             "units_per_hour": r.get("units_per_hour")}
     _log(f"{batch_id}: {usage['units_used']} units used on {usage['gpu']}, balance now {after}",
          event="units.used", batch=batch_id, units=usage["units_used"], balance=after, gpu=usage["gpu"])
     rj, _ = _read_results(out_tgz, d / "res") if (r["ok"] or r.get("partial")) else (None, None)

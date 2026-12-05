@@ -420,10 +420,11 @@ def race_state(release: Release, work: Path) -> dict | None:
     return json.loads(f.read_text(encoding="utf-8"))
 
 
-def _save(release: Release, state: dict, folder: Path, now=time.time) -> bool:
-    """The race's state onto the release. False if GitHub would not take it (the next save tries again)."""
+def _save(release: Release, state: dict, folder: Path, now=time.time, name: str = RACE) -> bool:
+    """The race's (or the CPU run's) state onto the release. False if GitHub would not take it (the next save tries
+    again)."""
     state["updated"] = now()
-    f = folder / RACE
+    f = folder / name
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(state, indent=1))
     try:
@@ -857,6 +858,287 @@ class Sides:
                 return rj, ""
             why.append(w)
         return None, "; ".join(why)
+
+
+# The CPU run (--backend cpu; the owner, 5 Dec: the slow and free option is fine, see how it works): the test on
+# Colab's CPU VMs, which nobody queues for, one session per GitHub job. Each session asks colab.cpu.shapes in order
+# (the high-RAM shape first: the model and its text encoder fit it), runs the worker until this job is nearly over,
+# and brings back its checkpoint (worker run_resumable: a checkpoint after every denoising step): <test>-resume.tar
+# on the release finish-tests, with the clips finished so far, and the run's state, CPU_STATE. The workflow starts
+# the next job, whose session carries on from it. A CPU run never asks for a GPU and never stops one. It stops at
+# colab.cpu.max_units, after max_days, after `stalls` sessions in a row that moved no step on, or after `no_vm`
+# sessions in a row that got no VM.
+CPU = "cpu"
+CPU_STATE = "cpu-run.json"
+RUNNING = "running"
+CPU_DEFAULTS: dict = {
+    "shapes": ["CPU:hm", "CPU"],
+    "units_per_hour": {"CPU": 0.08, "CPU:hm": 0.2},   # for the balance guard; each session reads Colab's own
+    "max_units": 10.0,
+    "max_days": 7.0,
+    "min_session_minutes": 60.0,
+    "setup_minutes": 20.0,
+    "stalls": 2,
+    "no_vm": 6,
+}
+
+
+def cpu_settings(p: Project) -> dict:
+    c = {**CPU_DEFAULTS, **(p.config.get(COLAB, {}).get("cpu") or {})}
+    c["units_per_hour"] = {**CPU_DEFAULTS["units_per_hour"], **(c.get("units_per_hour") or {})}
+    return c
+
+
+def cpu_state(release: Release, work: Path) -> dict | None:
+    """The CPU run's state on the release finish-tests, or None if there is none."""
+    a = release.assets()
+    if CPU_STATE not in a:
+        return None
+    f = work / "cpu-state" / CPU_STATE
+    f.parent.mkdir(parents=True, exist_ok=True)
+    release.download(a[CPU_STATE], f)
+    return json.loads(f.read_text(encoding="utf-8"))
+
+
+def start_cpu(p: Project, release: Release, shot_id: str, engines: list[str], controls: list[str], work: Path,
+              now=time.time) -> tuple[dict, dict]:
+    """Build the test, put its inputs up, and start its CPU run's state. (the test, the state)"""
+    c = cpu_settings(p)
+    t = build(p, shot_id, engines, controls, work, release, 300)
+    release.ensure(NOTES)
+    release.upload(t["archive"])
+    started = now()
+    state = {"test_id": t["test_id"], "shot": shot_id, "engines": engines, "controls": controls, "status": RUNNING,
+             "backend": CPU, "started": started, "until": started + float(c["max_days"]) * 86400,
+             "max_units": float(c["max_units"]), "sessions": 0, "units_used": 0.0, "vm_seconds": 0, "machine": None,
+             "units_per_hour": None, "checkpoint": None, "progress": {}, "done": {}, "stalls": 0, "no_vm": 0,
+             "last": ""}
+    print(f"{t['test_id']}: {len(t['jobs'])} job(s) on Colab CPU VMs, session after session; inputs at "
+          f"{release.url(t['archive'].name)}", flush=True)
+    _save(release, state, t["folder"], now, CPU_STATE)
+    return t, state
+
+
+def stop_cpu(release: Release, work: Path) -> dict | None:
+    """The owner stopped the CPU run (its job was cancelled): it stays stopped; --resume starts it again."""
+    state = cpu_state(release, work)
+    if state and state.get("status") == RUNNING:
+        state["status"] = STOPPED
+        _save(release, state, work / "cpu-state", name=CPU_STATE)
+    return state
+
+
+def cpu_progress(state: dict) -> dict:
+    """Where the CPU run stands, in a few lines for the job's summary."""
+    return {"test": state.get("test_id"), "status": state.get("status"), "sessions": state.get("sessions"),
+            "machine": state.get("machine"), "units_per_hour": state.get("units_per_hour"),
+            "units_used": state.get("units_used"), "clips_done": sorted(state.get("done") or {}),
+            "under_way": state.get("progress"), "last": state.get("last")}
+
+
+def _fetch_checkpoint(release: Release, t: dict, state: dict) -> None:
+    """The last session's checkpoint (with the clips made so far) into <data>/resume, in a job that has not got it."""
+    name = state.get("checkpoint")
+    if not name or (t["data"] / "resume").exists():
+        return
+    a = release.assets()
+    if name not in a:
+        raise FileNotFoundError(f"the CPU run's checkpoint {name} is not on the release {RELEASE}")
+    tar = t["folder"] / name
+    release.download(a[name], tar)
+    with tarfile.open(tar) as f:
+        try:
+            f.extractall(t["data"], filter="data")
+        except TypeError:                                # Python before 3.11.4
+            f.extractall(t["data"])
+
+
+def _cpu_inputs(release: Release, t: dict, state: dict) -> None:
+    """This session's inputs: the last session's checkpoint in <data>/resume, and a manifest of the clips not made
+    yet."""
+    _fetch_checkpoint(release, t, state)
+    m = t["data"] / "manifest.json"
+    manifest = json.loads(m.read_text(encoding="utf-8"))
+    done = state.get("done") or {}
+    manifest["jobs"] = [j for j in t["jobs"] if j["key"] not in done]
+    m.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+
+def cpu_session(p: Project, cli, cfg: dict, release: Release, t: dict, state: dict, job_end: float,
+                packages: list[str], work: Path, now=time.time) -> tuple[str, dict | None]:
+    """One session of the CPU run on a Colab CPU VM, as long as this GitHub job allows; then its checkpoint and
+    state onto the release. ("continue", None): the next job carries on; ("done", summary): every clip made;
+    ("gave up", summary): a cap reached, a clip failed, or sessions stopped moving it on."""
+    from ..colab import runner  # noqa: PLC0415
+    c = cpu_settings(p)
+    if state.get("status") != RUNNING:
+        return str(state.get("status")), None
+    spent, cap = float(state.get("units_used") or 0), float(state.get("max_units") or c["max_units"])
+    if spent >= cap:
+        return _cpu_over(p, t, release, state, f"its units cap is spent ({spent:.2f} of {cap:g})", now)
+    if now() > float(state["until"]):
+        return _cpu_over(p, t, release, state, f"its {float(c['max_days']):g} days are up", now)
+    margin = float(c["setup_minutes"]) + 30 + 10         # run_remote holds a VM for minutes + setup + 30 min at most
+    minutes = (job_end - now()) / 60 - margin
+    if minutes < float(c["min_session_minutes"]):
+        _save(release, state, t["folder"], now, CPU_STATE)
+        return "continue", None
+    try:
+        _cpu_inputs(release, t, state)
+    except FileNotFoundError as e:
+        return _cpu_over(p, t, release, state, str(e), now)
+    rj, whys = None, []
+    for spec in c["shapes"]:
+        shape = spec.partition(":")[2]
+        scfg = {**cfg, "gpus": [runner.CPU], "high_mem_gpus": [runner.CPU] if shape == "hm" else [],
+                "setup_minutes": float(c["setup_minutes"]),
+                "units_per_hour": {**cfg["units_per_hour"], runner.CPU: float(c["units_per_hour"].get(spec, 1.0))}}
+        rj, why = runner.run_inputs(cli, scfg, t["data"], t["test_id"], work / "cpu", packages, minutes)
+        if rj is not None:
+            state["machine"] = "CPU, high-RAM" if shape == "hm" else "CPU"
+            break
+        whys.append(f"{spec}: {why}")
+    if rj is None:
+        state["no_vm"] = int(state.get("no_vm") or 0) + 1
+        state["last"] = "no CPU VM: " + "; ".join(whys)[-380:]
+        if state["no_vm"] >= int(c["no_vm"]):
+            return _cpu_over(p, t, release, state, f"no CPU VM in {state['no_vm']} tries ({state['last']})", now)
+        _save(release, state, t["folder"], now, CPU_STATE)
+        return "continue", None
+    state["no_vm"] = 0
+    return _cpu_after(p, t, release, state, rj, c, now)
+
+
+def _cpu_after(p: Project, t: dict, release: Release, state: dict, rj: dict, c: dict, now) -> tuple[str, dict | None]:
+    """What a session brought back: the units it used, its checkpoint, the clips it finished or moved on."""
+    out = Path(rj.pop("_out")) if rj.get("_out") else None
+    used = rj.get("units_used")
+    if used is None and rj.get("units_per_hour") is not None:    # the balance could not be read: Colab's rate
+        used = float(rj["units_per_hour"]) * float(rj.get("vm_seconds") or 0) / 3600
+    state["units_used"] = round(float(state.get("units_used") or 0) + float(used or 0), 3)
+    state["vm_seconds"] = int(state.get("vm_seconds") or 0) + int(rj.get("vm_seconds") or 0)
+    state["sessions"] = int(state.get("sessions") or 0) + 1
+    if rj.get("units_per_hour") is not None:
+        state["units_per_hour"] = rj["units_per_hour"]
+    resume = t["data"] / "resume"
+    if out is not None and (out / "resume").is_dir():   # the worker's checkpoint holds the last one's and its own
+        shutil.rmtree(resume, ignore_errors=True)
+        shutil.copytree(out / "resume", resume)
+    moved, failed = False, {}
+    progress, done = state.setdefault("progress", {}), state.setdefault("done", {})
+    ran = rj.get("jobs") or {}
+    for job in t["jobs"]:
+        key = job["key"]
+        r = ran.get(key) or {}
+        if key in done:
+            continue
+        if r.get("ok"):
+            clip = out / r["file"] if out is not None and r.get("file") else None
+            if clip is None or not clip.exists():
+                failed[key] = "its clip did not come back"
+                continue
+            (resume / "done").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(clip, resume / "done" / r["file"])
+            done[key] = r
+            progress.pop(key, None)
+            moved = True
+        elif r and not r.get("paused"):
+            failed[key] = str(r.get("error") or "failed")[:300]
+        else:                                            # paused, or cut off mid-step: its checkpoint says how far
+            ck = _checkpoint_state(resume, key)
+            if not ck:
+                continue
+            was = progress.get(key) or {}
+            at = (int(ck.get("segment") or 0), int(ck.get("steps_done") or 0))
+            moved = moved or at > (int(was.get("segment") or 0), int(was.get("steps_done") or 0))
+            secs = [float(x) for x in ck.get("step_seconds") or []]
+            progress[key] = {"segment": at[0], "segments": ck.get("segments") or r.get("segments"),
+                             "steps_done": at[1], "steps": ck.get("steps") or r.get("steps"),
+                             "step_seconds": round(sum(secs) / len(secs), 1) if secs else r.get("step_seconds")}
+    if failed:
+        why = "; ".join(f"{k}: {v}" for k, v in failed.items())
+        return _cpu_over(p, t, release, state, f"a clip failed ({why})"[:600], now)
+    if all(j["key"] in done for j in t["jobs"]):
+        return _cpu_report(p, t, release, state, now, DONE)
+    if moved:
+        state["stalls"] = 0
+        state["last"] = "; ".join(
+            f"{k}: step {v['steps_done']}/{v['steps']} of clip {int(v['segment'] or 0) + 1}/{v['segments']}"
+            + (f", {float(v['step_seconds']) / 60:.0f} min a step" if v.get("step_seconds") else "")
+            for k, v in progress.items())[-400:]
+    else:
+        state["stalls"] = int(state.get("stalls") or 0) + 1
+        loading, running = rj.get("loading") or {}, rj.get("running")
+        killed = (f": the worker was stopped while loading the {loading.get('engine')} model (out of memory?)"
+                  if loading else f": the worker was stopped while running {running} (out of memory?)" if running
+                  else "")
+        state["last"] = ("nothing moved on" + killed
+                         + (f"; {rj.get('runner_error') or rj.get('error')}" if rj.get("error") else ""))[:400]
+        if state["stalls"] >= int(c["stalls"]):
+            return _cpu_over(p, t, release, state, f"{state['stalls']} sessions in a row {state['last']}", now)
+    name = f"{t['test_id']}-resume.tar"
+    tar = t["folder"] / name
+    with tarfile.open(tar, "w") as f:                    # latents and PNG-less frames: compressing gains little
+        f.add(resume, arcname="resume")
+    release.upload(tar)
+    state["checkpoint"] = name
+    _save(release, state, t["folder"], now, CPU_STATE)
+    print(f"session {state['sessions']} on a {state['machine']} VM: {state['last']}; {state['units_used']} units "
+          f"used so far", flush=True)
+    return "continue", None
+
+
+def _checkpoint_state(resume: Path, key: str) -> dict:
+    """A job's checkpoint state as the worker keeps it (worker Checkpoint: resume/<job>/state.json), or {}."""
+    f = resume / re.sub(r"[^\w.-]", "_", key) / "state.json"
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _cpu_over(p: Project, t: dict, release: Release, state: dict, why: str, now) -> tuple[str, dict]:
+    state["last"] = why[:400]
+    return _cpu_report(p, t, release, state, now, GAVE_UP, why)
+
+
+def _cpu_report(p: Project, t: dict, release: Release, state: dict, now, status: str,
+                why: str | None = None) -> tuple[str, dict]:
+    """The CPU run's end: its state saved first (so no later job carries it on), then the clips it made laid beside
+    the render as any finish test's, with what it cost."""
+    state.update(status=status, finished=now())
+    for _ in range(FINAL_SAVE_TRIES):
+        if _save(release, state, t["folder"], now, CPU_STATE):
+            break
+    try:
+        _fetch_checkpoint(release, t, state)             # the clips it made, if this job has not fetched them
+    except FileNotFoundError as e:
+        print(f"{e}: the report has no clips", flush=True)
+    out = t["folder"] / "out"
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    jobs = {}
+    for key, r in (state.get("done") or {}).items():
+        src = t["data"] / "resume" / "done" / r["file"]
+        if src.exists():
+            shutil.copyfile(src, out / r["file"])
+            jobs[key] = r
+    for key, v in (state.get("progress") or {}).items():
+        jobs.setdefault(key, {"ok": False, "error": f"not finished: step {v.get('steps_done')}/{v.get('steps')} of "
+                                                    f"clip {int(v.get('segment') or 0) + 1}/{v.get('segments')}"})
+    results = {"batch_id": t["test_id"], "jobs": jobs, "gpu": state.get("machine"),
+               "units_used": state.get("units_used"), "vm_seconds": state.get("vm_seconds"), "error": why}
+    (out / "results.json").write_text(json.dumps(results))
+    seen = [f"{state.get('sessions', 0)} session(s) on Colab CPU VMs"]
+    s = _report(p, t, release, results, seen, (now() - float(state["started"])) / 60, CPU)
+    s["where"] = "Colab CPU VMs, one session a GitHub job (finish-test --backend cpu)"
+    s["cpu"] = cpu_progress(state)
+    if status == DONE and state.get("checkpoint"):
+        try:
+            release.delete(state["checkpoint"])          # its clips are on the release now, in the report
+        except Exception as e:  # noqa: BLE001 - a leftover checkpoint harms nothing
+            print(f"could not take the checkpoint down: {e}", flush=True)
+    return ("done" if status == DONE else status), s
 
 
 def _report(p: Project, t: dict, release: Release, results: dict, seen: list[str], minutes: float,
