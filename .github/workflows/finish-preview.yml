@@ -1,0 +1,72 @@
+# A look at a CPU run's finish before it is done (finish-test --backend cpu takes days a clip): from the run's last
+# checkpoint on the release finish-tests, the model's current guess of the finished clip, decoded by its VAE on this
+# runner's CPU up to the shot's middle, laid beside the 3D render and the stills it was painted from
+# (<job>-preview-step<k>.png and .mp4 on the same release). Early steps give a soft, smeared guess: the composition,
+# colours and the character's look show, the detail comes later.
+#
+# Free: a GitHub runner, no Colab, no GPU. It reads the run's checkpoint and never changes it.
+# Never touches the ledger or the state branch.
+name: finish-preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "the CPU run's test id (ft-...)"
+        required: true
+      shot:
+        description: "its shot (for the 3D render beside it)"
+        default: "1-05"
+      size:
+        description: "the render's size"
+        default: "1280x720"
+      controls:
+        description: "the run's guides (the render cache's key)"
+        default: "depth"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: finish-preview
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Which film
+        env:
+          CONTROLS: ${{ inputs.controls }}
+        run: |
+          echo "CGI=$(python -m engine where cgi)" >> "$GITHUB_ENV"
+          echo "GUIDES=${CONTROLS//,/-}" >> "$GITHUB_ENV"
+      - name: ffmpeg
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      - name: The shot's render (the finish tests' cache; any render of the same shot, size and guides)
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.mp4
+            ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.depth.mp4
+            ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.lines.mp4
+          key: finish-test-render-${{ inputs.shot }}-${{ inputs.size }}-${{ env.GUIDES }}-none
+          restore-keys: finish-test-render-${{ inputs.shot }}-${{ inputs.size }}-${{ env.GUIDES }}-
+      - name: torch (CPU) and diffusers for the decoding
+        run: |
+          python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -q "diffusers>=0.36" "transformers>=4.51" accelerate numpy pillow imageio-ffmpeg
+      - name: The preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python -m engine finish-test --preview "${{ inputs.test }}" --work preview-work | tee preview.txt
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat preview.txt 2>/dev/null || echo "no preview"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

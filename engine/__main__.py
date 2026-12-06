@@ -66,6 +66,10 @@ def finish_test(p: Project, args) -> int:
         what = "CPU run" if args.backend == ft.CPU else "race"
         print(f"{what} {st['test_id']}: {st['status']}" if st else f"no {what}")
         return 0
+    if args.preview:                             # a look at a CPU run's clip before it is done
+        made = ft.preview(p, rel, args.preview, work)
+        print(json.dumps({"preview": made}, indent=1))
+        return 0 if made else 3
     if args.collect:
         kgc = providers.KaggleProvider() if args.backend == "kaggle" else None
         r = ft.collect(p, rel, Release(repo), args.collect, work, kgc)
@@ -241,6 +245,10 @@ def main(argv=None) -> int:
     a.add_argument("--race-status", action="store_true", help="print the test, shot and guides of a race on")
     a.add_argument("--stop-race", action="store_true", help="stop the race on (--resume starts it again); with "
                                                             "--backend cpu, the CPU run")
+    a.add_argument("--preview", metavar="TEST_ID",
+                   help="a CPU run not done yet: the model's current guess of its clip, from the last checkpoint, "
+                        "decoded to the shot's middle frame beside the render and the stills (needs torch, "
+                        "diffusers and the model's VAE: the finish-preview workflow)")
     a.add_argument("--chosen-refs", action="store_true",
                    help="if style_bible/refs lacks the stills, take the candidates chosen in the ledger "
                         "(a test checkout only: nothing is committed or approved)")

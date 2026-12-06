@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from engine.providers.base import WORKER
+from engine.providers.base import WORKER  # noqa: I001 - preview.py sits beside it
 
 torch = pytest.importorskip("torch")
 diffusers = pytest.importorskip("diffusers")
@@ -138,6 +138,58 @@ def test_prompt_embeddings_are_kept_for_the_next_session_and_need_every_prompt(t
     assert set(got) == {"a", "neg"} and torch.equal(got["a"], e["a"]) and torch.equal(got["neg"], e["neg"])
     assert w.cached_embeds("m", ["a", "another"]) is None                   # one missing: encode them all again
     assert w.cached_embeds("other-model", ["a"]) is None
+
+
+def _preview():
+    spec = importlib.util.spec_from_file_location("preview_for_test", WORKER.with_name("preview.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_the_preview_decodes_a_checkpoint_as_the_pipeline_would(tmp_path, monkeypatch):
+    """Decoded at its last step, a checkpoint's latents are the finished clip's frames: the reference frame cut
+    off, un-normalised and decoded as the pipeline does. Mid-way, the preview decodes the sampler's guess."""
+    w, pv = _worker(), _preview()
+    w.RESUME_DIR, w.DEADLINE = tmp_path / "resume", None
+    want = (np.clip(_plain(), 0, 1) * 255).round().astype("uint8")
+    for k in (STEPS, 3):
+        with monkeypatch.context() as m:
+            _pause_after(w, m, k)
+            ck = w.Checkpoint(tmp_path / f"r{k}", "job", "fp")
+            with pytest.raises(w.Paused), torch.inference_mode():
+                w.run_resumable(_pipe(w), _kwargs(), ck, 0, 1, STEPS)
+        saved = torch.load(ck.dir / "seg0-steps.pt", weights_only=True)
+        vae = _pipe().vae
+        if k == STEPS:                                      # all steps made: the latents are the clip
+            got = pv.decode(saved["latents"], vae, refs=1, frames=9)
+            assert got.shape == want.shape
+            assert np.abs(got.astype(int) - want.astype(int)).max() <= 1
+            assert pv.decode(saved["latents"], vae, refs=1, frames=5).shape[0] == 5   # 2 latent frames, cut
+        lat, what = pv.guess(saved)
+        assert "guess" in what and lat.shape == saved["latents"].shape
+        # the guess is the clean clip: after the last step the latents have become it, before then they are noisier
+        assert torch.equal(lat, saved["latents"]) == (k == STEPS)
+    assert [pv.latent_frames(f) for f in (1, 2, 5, 6, 9, 25)] == [1, 2, 2, 3, 3, 7]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+def test_the_preview_script_writes_the_clips_first_frames(tmp_path, monkeypatch):
+    w, pv = _worker(), _preview()
+    w.RESUME_DIR, w.DEADLINE = tmp_path / "resume", None
+    with monkeypatch.context() as m:
+        _pause_after(w, m, 2)
+        ck = w.Checkpoint(w.RESUME_DIR, "job", "fp")
+        with pytest.raises(w.Paused), torch.inference_mode():
+            w.run_resumable(_pipe(w), _kwargs(), ck, 0, 1, STEPS)
+    _pipe().vae.save_pretrained(tmp_path / "vae")
+    out = tmp_path / "preview.mp4"
+    assert pv.main(["--steps", str(ck.dir / "seg0-steps.pt"), "--model", "toy", "--vae-dir", str(tmp_path / "vae"),
+                    "--refs", "1", "--frames", "5", "--fps", "8", "--out", str(out)]) == 0
+    probe = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+                            "stream=nb_read_frames,width,height", "-of", "csv=p=0", str(out)],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    assert probe == "32,32,5"
 
 
 def test_a_checkpoint_made_with_other_settings_is_dropped(tmp_path):

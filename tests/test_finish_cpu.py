@@ -45,6 +45,7 @@ class _CpuColab(FakeColab):
             d.mkdir(parents=True, exist_ok=True)
             (d / "state.json").write_text(json.dumps({"segment": 0, "steps_done": done, "steps": self.steps,
                                                       "segments": 1, "step_seconds": [2900.0] * done}))
+            (d / "seg0-steps.pt").write_bytes(b"latents and the sampler")   # what the preview decodes
             if done < self.steps:
                 if self.cut:
                     running = job["key"]
@@ -174,6 +175,30 @@ def test_a_job_with_no_cpu_vm_carries_on_and_the_run_gives_up_after_its_tries(tm
     for n in range(2, 7):
         _, (outcome, _) = _job(proj, rel, clock, vm, tmp_path / f"job{n}", t["test_id"])
     assert outcome == "gave up"
+
+
+@needs_ffmpeg
+def test_a_preview_decodes_the_last_checkpoint_beside_the_render_and_stills(tmp_path):
+    pytest.importorskip("PIL")
+    proj, fr, rel, clock, vm = _cpu(tmp_path)
+    t, _ = _job(proj, rel, clock, vm, tmp_path / "job1")
+    runs = []
+
+    def decode(args):                                      # the stand-in decoder: the guide, cut to the frames
+        runs.append(args)
+        a = dict(zip(args[2::2], args[3::2]))
+        guide = t["data"] / t["jobs"][0]["control"]
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(guide), "-vf", "scale=832:480,format=yuv420p",
+                        "-frames:v", a["--frames"], "-r", a["--fps"], a["--out"]], check=True)
+    made = ft.preview(proj, rel, t["test_id"], tmp_path / "look", decode=decode)
+    key = t["jobs"][0]["key"]
+    assert [m["steps_done"] for m in made] == [2] and made[0]["job"] == "ai_finish/depth"
+    a = dict(zip(runs[0][2::2], runs[0][3::2]))
+    assert a["--steps"].endswith(f"{key}/seg0-steps.pt") and a["--refs"] == str(len(t["jobs"][0]["refs"][:2]))
+    assert a["--model"] == "Wan-AI/Wan2.1-VACE-1.3B-diffusers" and int(a["--frames"]) > 16 * proj.shot(SHOT).seconds / 2
+    assert {f"{key}-preview-step2.png", f"{key}-preview-step2.mp4"} <= set(fr.names())
+    st = json.loads((fr.dir / ft.CPU_STATE).read_text())
+    assert st["status"] == "running" and st["progress"][key]["steps_done"] == 2   # the run itself is untouched
 
 
 def test_the_films_cpu_run_asks_the_high_ram_cpu_first_and_keeps_to_a_small_cap(proj):
