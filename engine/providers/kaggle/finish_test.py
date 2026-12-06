@@ -404,6 +404,8 @@ def load(p: Project, release: Release, test_id: str, work: Path) -> dict:
         except TypeError:                                # Python before 3.11.4
             tar.extractall(data)
     m = json.loads((data / "manifest.json").read_text(encoding="utf-8"))
+    if m.get("tweaks"):            # a tweaked test is laid out and summed up with the settings it ran with
+        p.config["engines"] = m["engines"]
     return {"test_id": test_id, "folder": folder, "data": data, "jobs": m["jobs"], "ref": notebook_ref(p),
             "engines": list(dict.fromkeys(j["engine"] for j in m["jobs"])), "shot": m["jobs"][0]["shot_id"],
             "tweaks": m.get("tweaks") or {}}
