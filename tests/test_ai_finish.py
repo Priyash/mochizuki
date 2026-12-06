@@ -264,9 +264,12 @@ def test_a_tweaked_finish_test_carries_its_tweaks_to_the_worker_and_its_summary(
     assert len(job["refs"]) == 2 and "straw sandals. Bare-headed." in job["prompt"]
     assert "Bare-headed" not in plain["jobs"][0]["prompt"] and len(plain["jobs"][0]["refs"]) == 1
     rel.upload(t["archive"])
-    again = ft.load(proj, rel, t["test_id"], tmp_path / "later")                      # a later job's view of it
+    (tmp_path / "later-film").mkdir()
+    fresh = copy_project(tmp_path / "later-film")                                     # a later job: config.json
+    again = ft.load(fresh, rel, t["test_id"], tmp_path / "later")                     # as it is, no tweaks
     assert again["tweaks"] == tweaks
-    assert ft.summary(proj, again, {}, [], 0, "kaggle")["tweaks"] == tweaks
+    assert steps.finish_config(fresh, "ai_finish_720")["conditioning_scale"] == 0.7  # what it ran with
+    assert ft.summary(fresh, again, {}, [], 0, "kaggle")["tweaks"] == tweaks
     assert "tweaks" not in ft.summary(proj, plain, {}, [], 0, "kaggle")
 
 
