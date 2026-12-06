@@ -63,6 +63,9 @@ def add_arguments(a: argparse.ArgumentParser) -> None:
                    help="also render the AI finish's guide passes (depth, lines; default both)")
     s.add_argument("--board", action="store_true", help="one frame from the middle of each shot, tiled into "
                                                         "a storyboard sheet (with --chapter)")
+    s.add_argument("--character-step", type=int, choices=[1, 2, 3], default=None,
+                   help="this render only: characters on ones, twos or threes (default: config "
+                        "cgi.character_step); config.json stays as it is")
     s = sub.add_parser("voices", help="voice the dialogue of a shot or a chapter (text to speech, lip sync, tracks)")
     s.add_argument("shot", nargs="?")
     s.add_argument("--chapter", type=int)
@@ -297,6 +300,8 @@ def run(p, args) -> int:
             print("give a shot id, or --chapter N")
             return 2
         size = _size(args.size)
+        if args.character_step:                  # this render only: a finish test of smoother timing, say
+            p.config.setdefault("cgi", {})["character_step"] = args.character_step
         results, failed = [], []
         for sid in shots:
             frames = _frames(args.frames)

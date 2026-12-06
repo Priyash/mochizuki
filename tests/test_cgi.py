@@ -503,3 +503,21 @@ def test_close_up_follows_a_face_that_looks_up(proj):
 
 def test_the_film_opens_on_black(proj):
     assert planner.build(proj, "1-01", preview=True)["blackout"] is True
+
+
+def test_a_render_may_take_its_own_character_timing_for_one_test(proj, monkeypatch):
+    from engine import __main__ as cli
+    from engine.cgi import cli as cgi_cli
+    from engine.cgi.config import settings
+    seen = []
+
+    def render_shot(p, sid, **kw):
+        seen.append((sid, settings(p)["character_step"]))
+        return {"shot": sid}
+    monkeypatch.setattr(cgi_cli.rnd, "render_shot", render_shot)
+    on_disk = proj.config_file.read_text()
+    assert cli.main(["--film", str(proj.root), "cgi", "render", "1-05", "--size", "160x90", "--guides", "depth",
+                     "--character-step", "1"]) == 0
+    assert cli.main(["--film", str(proj.root), "cgi", "render", "1-05", "--size", "160x90"]) == 0
+    assert seen == [("1-05", 1), ("1-05", settings(proj)["character_step"])]           # the film's own after
+    assert proj.config_file.read_text() == on_disk                                     # never written
