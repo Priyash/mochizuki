@@ -26,6 +26,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 from pathlib import Path
@@ -34,7 +35,7 @@ from ... import steps
 from ...cgi import config as cgi_config
 from ...project import Project
 from ...scheduler.batches import pack
-from ..base import WORKER_PACKAGES, Status
+from ..base import WORKER, WORKER_PACKAGES, Status
 from ..release import Release
 from ..release import names as batch_names
 from .provider import DEFAULT_ACCELERATOR, NAME, KaggleError, settings
@@ -1086,6 +1087,41 @@ def _cpu_after(p: Project, t: dict, release: Release, state: dict, rj: dict, c: 
     print(f"session {state['sessions']} on a {state['machine']} VM: {state['last']}; {state['units_used']} units "
           f"used so far", flush=True)
     return "continue", None
+
+
+def preview(p: Project, release: Release, test_id: str, work: Path, decode=None) -> list[dict]:
+    """A look at the CPU run's clip before it is done (finish-test --preview): from its last checkpoint, the
+    model's current guess of the finished clip (worker/preview.py decodes it) up to the shot's middle, and that
+    middle frame beside the 3D render and the stills, as any finish test's -middle.png. Each goes up to the release
+    as <job>-preview-step<k>.png (and .mp4). `decode(args)` runs the decoder (tests stand in for it)."""
+    state = cpu_state(release, work)
+    if not state or state.get("test_id") != test_id:
+        raise FileNotFoundError(f"no CPU run of {test_id} on the release {RELEASE}")
+    t = load(p, release, test_id, work)
+    _fetch_checkpoint(release, t, state)
+    s = p.shot(t["shot"])
+    made = []
+    for job in t["jobs"]:
+        ck = _checkpoint_state(t["data"] / "resume", job["key"])
+        k, n = int(ck.get("steps_done") or 0), int(ck.get("segment") or 0)
+        steps_file = t["data"] / "resume" / re.sub(r"[^\w.-]", "_", job["key"]) / f"seg{n}-steps.pt"
+        if n != 0 or not k or not steps_file.exists():   # done, not begun, or a later clip of a chain
+            continue
+        cfg = steps.finish_config(p, job["engine"])
+        fps = int(cfg["fps"])
+        frames = min(int(round(s.seconds * fps)) + 1, round(s.seconds * fps / 2) + 5)   # past the middle
+        refs = [t["data"] / x for x in job.get("refs", [])[: int(cfg.get("max_refs", 2))]]
+        clip = t["folder"] / f"{job['key']}-preview-step{k}.mp4"
+        args = [sys.executable, str(WORKER.with_name("preview.py")), "--steps", str(steps_file),
+                "--model", cfg["model"], "--refs", str(len(refs)), "--frames", str(frames), "--fps", str(fps),
+                "--out", str(clip)]
+        (decode or (lambda a: subprocess.run(a, check=True)))(args)
+        png = middle_frame(render_clip(p, s.id), clip, refs, clip.with_suffix(".png"), s.seconds, int(cfg["height"]))
+        for f in (clip, png):
+            release.upload(f)
+        made.append({"job": f"{job['engine']}/{job['guide']}", "steps_done": k, "steps": ck.get("steps"),
+                     "frame": release.url(png.name), "clip": release.url(clip.name)})
+    return made
 
 
 def _checkpoint_state(resume: Path, key: str) -> dict:
