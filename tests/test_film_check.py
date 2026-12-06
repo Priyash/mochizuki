@@ -101,6 +101,16 @@ def test_a_finish_variant_is_checked_as_the_worker_will_see_it():
     assert any("ai_finish_720.offload" in x for x in found)
     assert not any("engines.ai_finish." in x or "engines.ai_finish:" in x for x in found)   # the base is fine
 
+
+def test_a_sheet_may_be_cut_to_several_views():
+    cfg = _cfg()
+    crops = cfg["engines"]["ai_finish"]["crops"]
+    crops["tsumugi_ch1"] = [[0.07, 0.01, 0.22, 0.41], [0.0, 0.0, 0.32, 1.0]]         # her face, then all of her
+    assert not film_check.config_problems(cfg)
+    for bad in ([], [[0.07, 0.01, 0.22, 0.41], [0.9, 0.0, 0.32, 1.0]], [[0.1, 0.1, 0.2]]):
+        crops["tsumugi_ch1"] = bad
+        assert any("ai_finish.crops.tsumugi_ch1" in x for x in film_check.config_problems(cfg)), bad
+
 def test_a_character_table_must_be_keyed_by_chapter():
     cfg = _cfg()
     cfg["cgi"]["characters"]["sayo"]["height_m"] = {"one": 1.45}

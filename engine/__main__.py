@@ -85,19 +85,32 @@ def finish_test(p: Project, args) -> int:
         done, _, lost = ci.copy_chosen_refs(p, steps.open_ledger(p))
         print(f"stills chosen in the ledger, for this test only: {', '.join(done) or 'none'}"
               + (f"; could not fetch {', '.join(lost)}" if lost else ""), flush=True)
+    tweaks: dict = {}
+    if args.tweak:
+        if args.resume:
+            print("error: --tweak changes a new test: a resumed one keeps the settings it started with",
+                  file=sys.stderr)
+            return 2
+        try:
+            tweaks = ft.tweak(p, engines, args.tweak)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        print(f"this test only: {json.dumps(tweaks, ensure_ascii=False)}", flush=True)
     if args.backend == ft.CPU:
-        return cpu_run(p, args, ft, rel, work, engines, controls)
+        return cpu_run(p, args, ft, rel, work, engines, controls, tweaks)
     kgc = providers.KaggleProvider()
     if args.backend == ft.BOTH or args.resume:
-        return race(p, args, ft, kgc, rel, work, engines, controls)
+        return race(p, args, ft, kgc, rel, work, engines, controls, tweaks)
     r = ft.run(p, kgc, rel, args.shot, engines, controls, work, args.minutes, backend=args.backend or "kaggle",
-               batches=Release(repo), wait=args.wait, keep=args.keep)
+               batches=Release(repo), wait=args.wait, keep=args.keep, tweaks=tweaks)
     print("\n".join(kgc.log[-6:]))
     print(json.dumps(r, indent=1, default=str))
     return 0 if r["jobs"] and all(j["ok"] for j in r["jobs"].values()) and not r.get("problems") else 3
 
 
-def cpu_run(p: Project, args, ft, rel: Release, work: Path, engines: list[str], controls: list[str]) -> int:
+def cpu_run(p: Project, args, ft, rel: Release, work: Path, engines: list[str], controls: list[str],
+            tweaks: dict | None = None) -> int:
     """`finish-test --backend cpu`: the test on Colab's CPU VMs, one session per GitHub job (the owner's yes, 5 Dec:
     slow and free is fine), or `--backend cpu --resume TEST_ID`: its next session. Exit 4: not finished yet, the
     next job carries on."""
@@ -116,7 +129,7 @@ def cpu_run(p: Project, args, ft, rel: Release, work: Path, engines: list[str], 
               file=sys.stderr)
         return 2
     else:
-        t, st = ft.start_cpu(p, rel, args.shot, engines, controls, work)
+        t, st = ft.start_cpu(p, rel, args.shot, engines, controls, work, tweaks=tweaks)
     outcome, s = ft.cpu_session(p, cb.ColabCLI(), cb.settings(p), rel, t, st, job_end, list(WORKER_PACKAGES), work)
     if outcome == "continue":
         (work / "race-continue.txt").write_text(t["test_id"])
@@ -130,7 +143,8 @@ def cpu_run(p: Project, args, ft, rel: Release, work: Path, engines: list[str], 
         and not s.get("problems") else 3
 
 
-def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str], controls: list[str]) -> int:
+def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str], controls: list[str],
+         tweaks: dict | None = None) -> int:
     """`finish-test --backend both`: the test raced on Kaggle and Colab (the owner's units: only with the
     owner's yes), or `--resume TEST_ID`: carried on in a new job. Exit 4: no GPU yet, the next job carries on."""
     from .log import set_file  # noqa: PLC0415
@@ -145,7 +159,7 @@ def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str]
         t = ft.load(p, rel, args.resume, work)
     else:
         t, st = ft.start_race(p, kgc, rel, args.shot, engines, controls, work, args.minutes, args.every,
-                              args.race_hours, args.colab_minutes, kaggle_role=args.kaggle_role)
+                              args.race_hours, args.colab_minutes, kaggle_role=args.kaggle_role, tweaks=tweaks)
     gone = ft.take_down_kept(Release(rel.repo), t)
     if gone:
         print(f"taken down, superseded by this race: {', '.join(gone)}", flush=True)
@@ -242,6 +256,10 @@ def main(argv=None) -> int:
     a.add_argument("--kaggle-role", default="prefer-bf16", choices=["prefer-bf16", "race"],
                    help="both: prefer-bf16 (bf16 GPUs first, a T4's fp16 run counts only if every clip came out "
                         "clean) or race (the first to give a GPU runs it)")
+    a.add_argument("--tweak", action="append", default=[], metavar="KEY=VALUE",
+                   help="this test only, its engines' settings changed in memory (config.json stays as it is): "
+                        "KEY=VALUE (VALUE as JSON where it parses), KEY.NAME=VALUE for one entry of who or crops, "
+                        "or KEY+=TEXT to add to a text; repeatable. A resumed or collected test keeps its own")
     a.add_argument("--race-status", action="store_true", help="print the test, shot and guides of a race on")
     a.add_argument("--stop-race", action="store_true", help="stop the race on (--resume starts it again); with "
                                                             "--backend cpu, the CPU run")

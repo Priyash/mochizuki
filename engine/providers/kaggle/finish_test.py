@@ -98,10 +98,76 @@ def write_kernel(p: Project, folder: Path, test_id: str, url: str, engine_set: s
     return kern, ref
 
 
+def tweak(p: Project, engines: list[str], specs: list[str]) -> dict:
+    """A test's own changes to its engines' settings (finish-test --tweak, repeatable), made in memory for this test
+    only: config.json stays as it is, and so does the render cache its hash keys. The references, the prompt, the
+    job keys and the worker's settings all follow, as they would a change to config.json; the manifest and the
+    summary carry what changed.
+
+        conditioning_scale=0.7                      VALUE is JSON where it parses, else text
+        crops.tsumugi_ch1=[[x, y, w, h], [...]]     KEY.SUB sets one entry of a setting that maps names to values
+        who.tsumugi_ch1+=Bare-headed.               KEY+=TEXT adds TEXT to the text there (after a comma
+                                                    where it is a list of terms, as a negative prompt is)
+
+    A setting the engine does not have is refused (a typo would test nothing), and so is a negative prompt for an
+    engine without CFG (guidance_scale 1: the pipeline never reads it). Returns what was set."""
+    from ...film_check import crop_boxes_ok  # noqa: PLC0415
+    done: dict = {}
+    for spec in specs:
+        key, sep, value = spec.partition("=")
+        add = key.endswith("+")
+        key = (key[:-1] if add else key).strip()
+        top, dot, sub = key.partition(".")
+        if not sep or not top or (dot and not sub):
+            raise ValueError(f"--tweak {spec!r}: give KEY=VALUE, KEY.NAME=VALUE or KEY+=TEXT")
+        v: object = value.strip()
+        if not add:
+            try:
+                v = json.loads(value)
+            except ValueError:
+                pass
+        # every engine's settings as they stand before this change: a variant (ai_finish_720) reads its base's
+        # settings, and a change made to the base first must not be made to it twice
+        before = {e: steps.finish_config(p, e) for e in engines}
+        for e in engines:
+            merged = before[e]
+            gs = float(merged.get("guidance_scale", 5.0))
+            if top == "negative_prompt" and gs <= 1.0:
+                raise ValueError(f"--tweak {spec!r}: engines.{e} runs without CFG (guidance_scale {gs:g}), "
+                                 "so its negative prompt is never used; say it in the prompt (who, style) instead")
+            if top not in merged and top != "negative_prompt":
+                raise ValueError(f"--tweak {spec!r}: engines.{e} has no setting {top}")
+            if sub and not isinstance(merged.get(top), dict):
+                raise ValueError(f"--tweak {spec!r}: engines.{e}.{top} does not map names to values")
+            was = (merged[top].get(sub) if sub else
+                   merged.get(top) or (p.config["engines"].get(top) if top == "negative_prompt" else None))
+            if add and was is not None and not isinstance(was, str):
+                raise ValueError(f"--tweak {spec!r}: += adds to text, and engines.{e}.{key} is not text")
+            new = _added(was, str(v)) if add else v
+            if top == "crops" and not (crop_boxes_ok(new) if sub else
+                                       isinstance(new, dict) and all(crop_boxes_ok(b) for b in new.values())):
+                raise ValueError(f"--tweak {spec!r}: a crop is [x, y, width, height] (or a list of them), "
+                                 "fractions inside the picture")
+            own = p.config["engines"].setdefault(e, {})
+            if sub:
+                own[top] = {**merged[top], sub: new}    # a copy: the base engine's own setting stays as it was
+            else:
+                own[top] = new
+        done[f"{key}+" if add else key] = v
+    return done
+
+
+def _added(was: str | None, text: str) -> str:
+    """TEXT after a setting's text: a new sentence after one that ends, else after a comma (a list of terms)."""
+    was = (was or "").rstrip()
+    return text if not was else f"{was} {text}" if was.endswith((".", "!", "?", "。")) else f"{was}, {text}"
+
+
 def build(p: Project, shot_id: str, engines: list[str], controls: list[str], work: Path, release: Release,
-          minutes: int = 120, engine_set: str = "gpu") -> dict:
+          minutes: int = 120, engine_set: str = "gpu", tweaks: dict | None = None) -> dict:
     """The test's inputs, in work/<test id>: one finish job per engine and guide clip; the archive for
-    Kaggle (with the worker) and the one for Colab's runner (which brings its own)."""
+    Kaggle (with the worker) and the one for Colab's runner (which brings its own). tweaks: what tweak()
+    changed for this test, kept in its manifest."""
     s = p.shot(shot_id)
     for engine in engines:
         if not steps.finish_config(p, engine):
@@ -122,7 +188,7 @@ def build(p: Project, shot_id: str, engines: list[str], controls: list[str], wor
     folder = work / test_id
     jobs = pack(p, specs, folder, {"batch_id": test_id, "stage": "ai_finish", "chapter": s.chapter,
                                    "backend": NAME, "deadline_seconds": minutes * 60 - 600,
-                                   "slow_factor": 100})
+                                   "slow_factor": 100, **({"tweaks": tweaks} if tweaks else {})})
     data = folder / "dataset"
     archive = folder / f"{test_id}-inputs.tar.gz"
     colab_archive = folder / batch_names(test_id, COLAB)["inputs"]
@@ -133,7 +199,8 @@ def build(p: Project, shot_id: str, engines: list[str], controls: list[str], wor
                 c.add(f, arcname=f.name)
     kern, ref = write_kernel(p, folder, test_id, release.url(archive.name), engine_set)
     return {"test_id": test_id, "folder": folder, "archive": archive, "colab_archive": colab_archive,
-            "kernel": kern, "ref": ref, "jobs": jobs, "data": data, "engines": engines, "shot": shot_id}
+            "kernel": kern, "ref": ref, "jobs": jobs, "data": data, "engines": engines, "shot": shot_id,
+            "tweaks": tweaks or {}}
 
 
 def _ff(args: list[str]) -> None:
@@ -212,7 +279,7 @@ def summary(p: Project, t: dict, results: dict, statuses: list[str], minutes: fl
             "engine_load_seconds": {k: v.get("load_seconds") for k, v in results.get("groups", {}).items()},
             "load_errors": {k: v["load_error"][-1500:] for k, v in results.get("groups", {}).items()
                             if v.get("load_error")},
-            "error": results.get("error"), "jobs": s_jobs}
+            "error": results.get("error"), "jobs": s_jobs, **({"tweaks": t["tweaks"]} if t.get("tweaks") else {})}
 
 
 def _results(out: Path) -> dict:
@@ -300,11 +367,12 @@ def _take_results(t: dict, batches: Release, a: dict) -> dict:
 
 def run(p: Project, kgc, release: Release, shot_id: str, engines: list[str], controls: list[str], work: Path,
         minutes: int = 120, poll: int = 60, sleep=time.sleep, engine_set: str = "gpu", backend: str = "kaggle",
-        batches: Release | None = None, wait: float | None = None, keep: bool = False) -> dict:
+        batches: Release | None = None, wait: float | None = None, keep: bool = False,
+        tweaks: dict | None = None) -> dict:
     """Build, run on Kaggle or Colab, fetch, compare, upload the results. Returns the summary."""
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {', '.join(BACKENDS)}")
-    t = build(p, shot_id, engines, controls, work, release, minutes, engine_set)
+    t = build(p, shot_id, engines, controls, work, release, minutes, engine_set, tweaks)
     release.ensure(NOTES)
     release.upload(t["archive"])
     print(f"{t['test_id']}: {len(t['jobs'])} job(s) on {backend}; inputs at {release.url(t['archive'].name)}",
@@ -337,7 +405,8 @@ def load(p: Project, release: Release, test_id: str, work: Path) -> dict:
             tar.extractall(data)
     m = json.loads((data / "manifest.json").read_text(encoding="utf-8"))
     return {"test_id": test_id, "folder": folder, "data": data, "jobs": m["jobs"], "ref": notebook_ref(p),
-            "engines": list(dict.fromkeys(j["engine"] for j in m["jobs"])), "shot": m["jobs"][0]["shot_id"]}
+            "engines": list(dict.fromkeys(j["engine"] for j in m["jobs"])), "shot": m["jobs"][0]["shot_id"],
+            "tweaks": m.get("tweaks") or {}}
 
 
 def collect(p: Project, release: Release, batches: Release, test_id: str, work: Path, kgc=None) -> dict:
@@ -450,10 +519,10 @@ def take_down_kept(batches: Release, t: dict) -> list[str]:
 
 def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[str], controls: list[str], work: Path,
                minutes: int, every: float, hours: float, colab_minutes: int, engine_set: str = "gpu",
-               now=time.time, kaggle_role: str = PREFER_BF16) -> tuple[dict, dict]:
+               now=time.time, kaggle_role: str = PREFER_BF16, tweaks: dict | None = None) -> tuple[dict, dict]:
     """Build the test, put its inputs up and push a fresh saved version of its notebook to Kaggle (each new run
     is a new version). (the test, the race's state)."""
-    t = build(p, shot_id, engines, controls, work, release, minutes, engine_set)
+    t = build(p, shot_id, engines, controls, work, release, minutes, engine_set, tweaks)
     release.ensure(NOTES)
     release.upload(t["archive"])
     started = now()
@@ -902,10 +971,10 @@ def cpu_state(release: Release, work: Path) -> dict | None:
 
 
 def start_cpu(p: Project, release: Release, shot_id: str, engines: list[str], controls: list[str], work: Path,
-              now=time.time) -> tuple[dict, dict]:
+              now=time.time, tweaks: dict | None = None) -> tuple[dict, dict]:
     """Build the test, put its inputs up, and start its CPU run's state. (the test, the state)"""
     c = cpu_settings(p)
-    t = build(p, shot_id, engines, controls, work, release, 300)
+    t = build(p, shot_id, engines, controls, work, release, 300, tweaks=tweaks)
     release.ensure(NOTES)
     release.upload(t["archive"])
     started = now()
