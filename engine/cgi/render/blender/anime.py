@@ -325,6 +325,8 @@ def lock(name: str, path: list, widths: list, flat_k: float, centre: Vector, mat
                 bm.faces.new((r0[k], r0[(k + 1) % len(r0)], r1[(k + 1) % len(r1)], r1[k]))
     if len(rings[0]) > 2:
         bm.faces.new(rings[0][::-1])
+    if len(rings) > 1 and len(rings[-1]) > 2:          # a blunt end is closed too
+        bm.faces.new(rings[-1])
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
     return _object(name, bm, [mat], parent)
 
@@ -720,19 +722,25 @@ def _hair(kit, lk: dict, head: Head, head_ob, mat, H: float, band: str):
 
     brow_z = (FACE[band]["eye_z"] + FACE[band]["eye_h"] / 2 + FACE[band]["brow"]) * H
     if style != "bun":
-        # bangs: clumps from under the cap's edge down over the forehead, a curtain shorter at the sides
+        # bangs: clumps from under the cap's edge down over the forehead, a curtain shorter at the sides.
+        # A bob's fringe is cut straight and soft: blunt clumps side by side, their ends level across the
+        # brow; other styles keep anime's pointed, uneven bangs
         n_b = 7 if band == "child" else 9
+        blunt = style == "bob"
+        root = (0.21 if band == "child" else 0.17) * H
+        bang_w = ([root * (1 - 0.5 * (k / 7) ** 1.5) * (1 + 0.25 * math.sin(math.pi * k / 7)) for k in range(8)]
+                  if blunt else _taper(8, root, 0.3))
         for i in range(n_b):
             t = i / (n_b - 1) * 2 - 1
             ang0 = t * 0.85
-            tip_ang = t * 0.72 + 0.07 * (1 if i % 2 else -1) * (1 - abs(t))
+            tip_ang = t * 0.74 if blunt else t * 0.72 + 0.07 * (1 if i % 2 else -1) * (1 - abs(t))
             z0 = 0.78 * head.rz
-            z1 = brow_z + (0.005 + 0.07 * abs(t) ** 1.6 + (0.0 if i % 2 else 0.025)) * H
+            z1 = brow_z + ((0.01 + 0.035 * abs(t) ** 1.6) if blunt else
+                           (0.005 + 0.07 * abs(t) ** 1.6 + (0.0 if i % 2 else 0.025))) * H
             pts = [
                 head.around(_lerp(ang0, tip_ang, s), _lerp(z0, z1, s), scale=cap_s) for s in [k / 7 for k in range(8)]
             ]
-            lock(f"{name}.bang{i}", lifted(pts, 0.008 * H, 0.02 * H),
-                 _taper(8, (0.21 if band == "child" else 0.17) * H, 0.3), 0.35, centre, mat, head_ob)
+            lock(f"{name}.bang{i}", lifted(pts, 0.008 * H, 0.02 * H), bang_w, 0.35, centre, mat, head_ob)
     else:
         # combed back from the forehead over the crown to the bun: narrow strands, so the gaps between
         # them read as combed hair rather than a cap
@@ -769,25 +777,35 @@ def _hair(kit, lk: dict, head: Head, head_ob, mat, H: float, band: str):
     # the back
     if style in ("bob", "long", "short"):
         tip = {"bob": -1.05, "long": -2.8, "short": -0.7}[style] * head.rz
-        count = 7 if style != "long" else 9
-        lo, hi = (112, 248) if style != "long" else (100, 260)
+        # a bob falls all round the head, its sides covering the ears down to the jaw, so the face is framed
+        # by one mass of hair (with only the back covered, the bare sides between it and the side locks read
+        # as a band round the head, and a finish paints a headband there)
+        bob = style == "bob"
+        count = {"bob": 11, "long": 9}.get(style, 7)
+        lo, hi = {"bob": (62, 298), "long": (100, 260)}.get(style, (112, 248))
+        # a bob's clumps fall from the crown, flush with the cap there and fuller lower down, so its outline
+        # runs on from the cap's without a ledge where they start
+        top = (0.8 if bob else 0.45) * head.rz
+        along = [k / 13 for k in range(14)] if bob else [k / 9 for k in range(10)]
+        widths = ([0.3 * H * (0.5 + 0.5 * min(1.0, s / 0.45)) * (1 - max(0.0, (s - 0.72) / 0.28) ** 1.6)
+                   for s in along] if bob else _taper(10, 0.3 * H, 0.15))
         for i in range(count):
             ang = math.radians(_lerp(lo, hi, i / (count - 1)))
             pts = []
-            for s in [k / 9 for k in range(10)]:
-                zz = _lerp(0.45 * head.rz, tip, s)
+            for s in along:
+                zz = _lerp(top, tip, s)
                 if zz > -head.rz * 0.85:
                     p = head.around(ang, zz, scale=cap_s)
                 else:                                          # below the skull, hair falls straight
                     p = head.around(ang, -head.rz * 0.85, scale=cap_s)
                     p = Vector((p.x, p.y, zz))
-                flare = (0.02 if style == "bob" else 0.01) * H * s
+                flare = (0.02 if bob else 0.01) * H * s
                 p = p + Vector((p.x, p.y, 0)).normalized() * flare
                 pts.append(p)
             lock(
                 f"{name}.back{i}",
-                lifted(pts, 0.006 * H, 0.015 * H),
-                _taper(10, 0.3 * H, 0.15),
+                lifted(pts, (0.002 if bob else 0.006) * H, 0.015 * H),
+                widths,
                 0.32,
                 centre,
                 mat,
