@@ -65,6 +65,9 @@ on:
       tweaks:
         description: "This test only, its engines' settings changed (config.json stays): KEY=VALUE, KEY.NAME=VALUE or KEY+=TEXT, separated by ';' (e.g. conditioning_scale=0.7; who.tsumugi_ch1+=bare-headed)"
         default: ""
+      character_step:
+        description: "This test's render only: characters on ones (1), twos (2) or threes (3); empty: the film's own (config cgi.character_step)"
+        default: ""
 concurrency:
   # one test at a time on each: Kaggle runs at most two GPU sessions. A race asks Colab for GPUs, so it never
   # runs beside colab-run (the one Colab runner): a VM one of them opened would be stopped by the other.
@@ -77,6 +80,7 @@ env:
   FILM: ${{ vars.FILM }}          # the film (blank: the only one in films/)
   SHOT: ${{ inputs.shot }}
   SIZE: ${{ inputs.size }}
+  CHARACTER_STEP: ${{ inputs.character_step }}   # blank: the film's own timing (config cgi.character_step)
   PYTHONUNBUFFERED: "1"
 
 jobs:
@@ -103,6 +107,8 @@ jobs:
           echo "CGI=$(python -m engine where cgi)" >> "$GITHUB_ENV"
           echo "LEDGER=$(python -m engine where ledger)" >> "$GITHUB_ENV"
           echo "GUIDES=${CONTROLS//,/-}" >> "$GITHUB_ENV"        # a cache key cannot hold a comma
+          # a render with its own character timing is cached apart (and never found by the film's own prefix)
+          echo "STEP=${CHARACTER_STEP:+step$CHARACTER_STEP-}" >> "$GITHUB_ENV"
       - name: Tools, software OpenGL
         run: |
           sudo apt-get update -q
@@ -116,12 +122,12 @@ jobs:
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.mp4
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.depth.mp4
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.lines.mp4
-          key: finish-test-render-${{ inputs.shot }}-${{ inputs.size }}-${{ env.GUIDES }}-${{ hashFiles('films/*/style_bible/*.json', 'films/*/shots.csv', 'films/*/config.json', 'engine/cgi/**', 'engine/audio/**', '!**/__pycache__/**') }}
+          key: finish-test-render-${{ inputs.shot }}-${{ env.STEP }}${{ inputs.size }}-${{ env.GUIDES }}-${{ hashFiles('films/*/style_bible/*.json', 'films/*/shots.csv', 'films/*/config.json', 'engine/cgi/**', 'engine/audio/**', '!**/__pycache__/**') }}
           # Never the bytecode `python -m engine where` has just written: it differs on every run, and with it in
           # the key no render was ever found again. An older render of the same shot, size and guides is still
           # the right picture beside a resumed or collected test's finishes (a new test with no exact match
           # renders again).
-          restore-keys: finish-test-render-${{ inputs.shot }}-${{ inputs.size }}-${{ env.GUIDES }}-
+          restore-keys: finish-test-render-${{ inputs.shot }}-${{ env.STEP }}${{ inputs.size }}-${{ env.GUIDES }}-
       - name: Kokoro (CPU, Python 3.12) for the shot's voice
         if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == '' && inputs.resume == ''
         run: |
@@ -152,7 +158,9 @@ jobs:
         if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == '' && inputs.resume == ''
         run: |
           export BLENDER="$(which python)"
-          python -m engine cgi render "$SHOT" --size "$SIZE" --guides "${{ inputs.controls }}"
+          step=""
+          if [ -n "$CHARACTER_STEP" ]; then step="--character-step $CHARACTER_STEP"; fi
+          python -m engine cgi render "$SHOT" --size "$SIZE" --guides "${{ inputs.controls }}" $step
           ls -la "$CGI/$SHOT"
       - name: Keep the render for the next test now, not when this one ends (a test may wait hours on its GPU)
         if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == '' && inputs.resume == ''
@@ -276,7 +284,8 @@ jobs:
         run: |
           gh api -X POST "repos/${{ github.repository }}/actions/workflows/finish-test.yml/dispatches" -f ref=main \
             -f "inputs[backend]=${{ inputs.backend }}" -f "inputs[resume]=${{ steps.finish.outputs.continue }}" \
-            -f "inputs[shot]=$SHOT" -f "inputs[size]=$SIZE" -f "inputs[controls]=${{ inputs.controls }}"
+            -f "inputs[shot]=$SHOT" -f "inputs[size]=$SIZE" -f "inputs[controls]=${{ inputs.controls }}" \
+            -f "inputs[character_step]=${{ inputs.character_step }}"
       - name: Summary
         if: always()
         run: |
