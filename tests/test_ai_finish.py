@@ -191,6 +191,111 @@ def test_the_finish_never_takes_the_style_scene_and_cuts_a_sheet_to_one_view(tmp
 
 
 @needs_ffmpeg
+def test_a_sheet_cut_to_several_views_gives_each_as_a_still_in_order(tmp_path):
+    image = pytest.importorskip("PIL.Image")
+    proj = copy_project(tmp_path)
+    s = proj.shot(SHOT)
+    clip = _guide(proj)
+    one = steps.finish_spec(proj, s, 0, clip)
+    face, whole = [0.07, 0.01, 0.22, 0.41], [0.0, 0.0, 0.32, 1.0]
+    proj.config["engines"]["ai_finish"]["crops"]["tsumugi_ch1"] = [face, whole]
+    refs = steps.finish_refs(proj, s, steps.finish_config(proj))
+    sheet = image.open(proj.ref_path("tsumugi_ch1")).size
+    assert [image.open(r).size for r in refs] == [(round(sheet[0] * 0.22), round(sheet[1] * 0.41)),
+                                                  (round(sheet[0] * 0.32), sheet[1])]   # her face first
+    assert refs[1] == steps.finish_refs(proj, s, {**steps.finish_config(proj),
+                                                  "crops": {"tsumugi_ch1": whole}})[0]
+    two = steps.finish_spec(proj, s, 0, clip)
+    assert len(two["refs"]) == 2 and two["key"] != one["key"]
+    who = proj.config["engines"]["ai_finish"]["who"]["tsumugi_ch1"]
+    assert two["prompt"].count(who) == 1                                  # one person, named once
+    proj.config["engines"]["ai_finish"]["max_refs"] = 1
+    assert len(steps.finish_refs(proj, s, steps.finish_config(proj))) == 1
+
+
+def test_a_finish_test_tweaks_its_engines_in_memory_only(tmp_path):
+    from engine.providers.kaggle import finish_test as ft
+    proj = copy_project(tmp_path)
+    on_disk = proj.config_file.read_text()
+    engines = proj.config["engines"]
+    who, sayo = engines["ai_finish"]["who"]["tsumugi_ch1"], engines["ai_finish"]["who"]["sayo"]
+    done = ft.tweak(proj, ["ai_finish_720"], ["conditioning_scale=0.7", "who.tsumugi_ch1+=Bare-headed.",
+                                              "crops.tsumugi_ch1=[[0.07, 0.01, 0.22, 0.41], [0, 0, 0.32, 1]]"])
+    assert done == {"conditioning_scale": 0.7, "who.tsumugi_ch1+": "Bare-headed.",
+                    "crops.tsumugi_ch1": [[0.07, 0.01, 0.22, 0.41], [0, 0, 0.32, 1]]}
+    big, base = steps.finish_config(proj, "ai_finish_720"), steps.finish_config(proj)
+    assert big["conditioning_scale"] == 0.7 and base["conditioning_scale"] == 1.0     # the base stays as it was
+    assert big["who"]["tsumugi_ch1"] == f"{who} Bare-headed." and big["who"]["sayo"] == sayo   # a new sentence
+    assert base["who"]["tsumugi_ch1"] == who and len(big["crops"]["tsumugi_ch1"]) == 2
+    assert big["crops"]["sayo"] == base["crops"]["sayo"]
+    assert proj.config_file.read_text() == on_disk                           # never written
+
+    (tmp_path / "again").mkdir()
+    proj = copy_project(tmp_path / "again")
+    ft.tweak(proj, ["ai_finish", "ai_finish_720"], ["who.tsumugi_ch1+=Bare-headed."])
+    for e in ("ai_finish", "ai_finish_720"):                                            # added once to each
+        assert steps.finish_config(proj, e)["who"]["tsumugi_ch1"] == f"{who} Bare-headed."
+    ft.tweak(proj, ["ai_finish"], ["negative_prompt+=hat"])                             # CFG 5: it is read
+    assert steps.finish_config(proj)["negative_prompt"] == f"{proj.config['engines']['negative_prompt']}, hat"
+    for bad, why in (("negative_prompt+=hat", "without CFG"), ("conditoning_scale=0.7", "no setting"),
+                     ("crops.tsumugi_ch1=[0.9, 0, 0.32, 1]", "a crop is"), ("style.x=1", "does not map"),
+                     ("steps+=2", "not text"), ("who.=x", "give KEY"), ("conditioning_scale", "give KEY")):
+        with pytest.raises(ValueError, match=why):
+            ft.tweak(proj, ["ai_finish_720"], [bad])
+
+
+@needs_ffmpeg
+def test_a_tweaked_finish_test_carries_its_tweaks_to_the_worker_and_its_summary(tmp_path):
+    pytest.importorskip("PIL")
+    from test_mac import FakeRelease
+
+    from engine.providers.kaggle import finish_test as ft
+    from engine.providers.release import Release
+    proj = _rendered(tmp_path)
+    rel = Release("o/r", gh=FakeRelease(tmp_path / "release").gh, tag=ft.RELEASE)
+    plain = ft.build(proj, SHOT, ["ai_finish_720"], ["depth"], tmp_path / "plain", rel)
+    tweaks = ft.tweak(proj, ["ai_finish_720"], ["conditioning_scale=0.7", "who.tsumugi_ch1+=Bare-headed.",
+                                                "crops.tsumugi_ch1=[[0.07, 0.01, 0.22, 0.41], [0, 0, 0.32, 1]]"])
+    t = ft.build(proj, SHOT, ["ai_finish_720"], ["depth"], tmp_path / "work", rel, tweaks=tweaks)
+    m = json.loads((t["data"] / "manifest.json").read_text())
+    assert m["tweaks"] == tweaks and "tweaks" not in json.loads((plain["data"] / "manifest.json").read_text())
+    assert m["engines"]["ai_finish_720"]["conditioning_scale"] == 0.7               # what the worker reads
+    job = m["jobs"][0]
+    assert len(job["refs"]) == 2 and "straw sandals. Bare-headed." in job["prompt"]
+    assert "Bare-headed" not in plain["jobs"][0]["prompt"] and len(plain["jobs"][0]["refs"]) == 1
+    rel.upload(t["archive"])
+    again = ft.load(proj, rel, t["test_id"], tmp_path / "later")                      # a later job's view of it
+    assert again["tweaks"] == tweaks
+    assert ft.summary(proj, again, {}, [], 0, "kaggle")["tweaks"] == tweaks
+    assert "tweaks" not in ft.summary(proj, plain, {}, [], 0, "kaggle")
+
+
+def test_finish_test_takes_its_tweaks_from_the_command_line(tmp_path, monkeypatch, capsys):
+    from engine import __main__ as cli
+    from engine.providers.kaggle import finish_test as ft
+    proj = copy_project(tmp_path)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    seen: dict = {}
+
+    def run(p, kgc, rel, shot, engines, controls, work, minutes, **kw):
+        seen.update(kw, scale=steps.finish_config(p, engines[0])["conditioning_scale"])
+        return {"jobs": {"ai_finish_720/depth": {"ok": True}}}
+
+    class Kaggle:
+        log: list = []
+    monkeypatch.setattr(ft, "run", run)
+    monkeypatch.setattr(cli.providers, "KaggleProvider", Kaggle)
+    base = ["--film", str(proj.root), "finish-test", "--engine", "ai_finish_720", "--controls", "depth",
+            "--work", str(tmp_path / "work")]
+    assert cli.main([*base, SHOT, "--tweak", "conditioning_scale=0.7"]) == 0
+    assert seen["tweaks"] == {"conditioning_scale": 0.7} and seen["scale"] == 0.7
+    assert cli.main([*base, "--resume", "ft-1-05-x", "--tweak", "conditioning_scale=0.7"]) == 2
+    assert "keeps the settings it started with" in capsys.readouterr().err
+    assert cli.main([*base, SHOT, "--tweak", "negative_prompt+=hat"]) == 2      # the 14B runs without CFG
+    assert "without CFG" in capsys.readouterr().err
+
+
+@needs_ffmpeg
 def test_a_variant_finish_is_its_own_job_at_its_own_size(tmp_path):
     proj = copy_project(tmp_path)
     s = proj.shot(SHOT)

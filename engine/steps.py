@@ -369,11 +369,18 @@ def crop_ref(p: Project, ref: Path, box) -> Path:
 def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
     """The stills a shot's finish is painted from: its subjects, characters first, at most max_refs.
     Never the style still: it is a whole scene, and its people are not the film's cast. A character
-    sheet is cut to the one view engines.ai_finish.crops gives for it, so the model sees one person."""
+    sheet is cut to the view engines.ai_finish.crops gives for it, so the model sees one person; a list
+    of boxes cuts several views of it, in order (a face close-up before the whole figure, say)."""
     crops = cfg.get("crops") or {}
     subjects = [r for r in p.refs_for(s, limit=len(p.references())) if not r.stem.lower().startswith("style")]
-    return [crop_ref(p, r, crops[r.stem]) if r.stem in crops else r
-            for r in subjects[: int(cfg.get("max_refs", 2))]]
+    out: list[Path] = []
+    for r in subjects:
+        boxes = crops.get(r.stem)
+        if boxes and isinstance(boxes[0], (list, tuple)):
+            out += [crop_ref(p, r, b) for b in boxes]
+        else:
+            out.append(crop_ref(p, r, boxes) if boxes else r)
+    return out[: int(cfg.get("max_refs", 2))]
 
 
 def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:

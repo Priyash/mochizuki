@@ -73,6 +73,11 @@ def _box(v: Any) -> bool:
     return 0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 - x + 1e-9 and 0 < h <= 1 - y + 1e-9
 
 
+def crop_boxes_ok(v: Any) -> bool:
+    """What engines.ai_finish.crops gives a sheet: one box, or a list of boxes (several views of it)."""
+    return _box(v) or (isinstance(v, list) and bool(v) and all(_box(b) for b in v))
+
+
 def _finish_problems(engines: dict) -> list[str]:
     """engines.ai_finish and its variants (ai_finish_720: only what it changes), each as the worker
     will see it (engine_settings)."""
@@ -97,8 +102,9 @@ def _finish_problems(engines: dict) -> list[str]:
             if key in fin and not isinstance(fin[key], dict):
                 out.append(f"{where}.{key}: must map reference still names to values")
         for ref, box in (fin.get("crops") or {}).items() if isinstance(fin.get("crops"), dict) else ():
-            if not _box(box):
-                out.append(f"{where}.crops.{ref}: must be [x, y, width, height], fractions inside the picture")
+            if not crop_boxes_ok(box):
+                out.append(f"{where}.crops.{ref}: must be [x, y, width, height] (or a list of them), "
+                           "fractions inside the picture")
         g = fin.get("transformer_gguf")
         if g is not None and not (isinstance(g, dict) and isinstance(g.get("repo"), str)):
             out.append(f"{where}.transformer_gguf: needs repo (a Hugging Face repo with the GGUF files)")
