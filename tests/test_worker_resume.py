@@ -252,5 +252,8 @@ def test_a_two_clip_finish_paused_in_its_second_clip_carries_on_to_the_same_fram
     assert calls[-1] == (1, 2) and (w.RESUME_DIR / "ft-job" / "seg0.npy").exists()
     info = engine(True).run(job, tmp_path, tmp_path / "resumed.mp4")
     np.testing.assert_array_equal(made["resumed.mp4"], made["plain.mp4"])
-    assert info["frames"] == 17 and info["segments"] == [9, 9] and info["step_seconds"] is not None
+    assert info["frames"] == 17 and info["step_seconds"] is not None
+    # each clip after the first goes on from the last one's last frames (FINISH_OVERLAP of them, kept)
+    assert info["segments"] == w.wan_segments(job["seconds"], cfg["fps"], cfg["max_frames"],
+                                               overlap=w.FINISH_OVERLAP) == [9, 9, 9]
     assert not (w.RESUME_DIR / "ft-job").exists()          # the clip is made: its checkpoint is gone

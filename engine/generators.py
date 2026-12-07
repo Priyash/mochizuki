@@ -95,19 +95,19 @@ def wan_frames(seconds: float, fps: int, max_frames: int) -> int:
     return max(5, min(frames, cap))
 
 
-def wan_segments(seconds: float, fps: int, max_frames: int) -> list[int]:
+def wan_segments(seconds: float, fps: int, max_frames: int, overlap: int = 1) -> list[int]:
     """Frame counts of the clips that cover a shot. Each is 4k+1 frames and at most max_frames.
 
-    Long shots are chained: each next clip starts from the previous clip's last frame,
-    so it shares one frame with it. Total new frames >= the shot's length.
+    Long shots are chained: each next clip starts from the previous clip's last `overlap` frames,
+    so it shares them with it. Total new frames >= the shot's length.
     """
     need = max(1, math.ceil(seconds * fps))
     first = wan_frames(seconds, fps, max_frames)
     segs, have = [first], first
     while have < need:
-        nxt = wan_frames((need - have + 1) / fps, fps, max_frames)
+        nxt = wan_frames((need - have + overlap) / fps, fps, max_frames)
         segs.append(nxt)
-        have += nxt - 1
+        have += nxt - overlap
     return segs
 
 
