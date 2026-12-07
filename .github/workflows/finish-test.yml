@@ -291,6 +291,22 @@ jobs:
             -f "inputs[backend]=${{ inputs.backend }}" -f "inputs[resume]=${{ steps.finish.outputs.continue }}" \
             -f "inputs[shot]=$SHOT" -f "inputs[size]=$SIZE" -f "inputs[controls]=${{ inputs.controls }}" \
             -f "inputs[character_step]=${{ inputs.character_step }}"
+      - name: Check the finishes against the 3D (the finish-check workflow; no GPU, no units)
+        # A program looks for things made up where the 3D is open, pop-ins and jumps, so nobody has to find
+        # them by eye first. It reads the test's finishes from the release, once they are there.
+        if: success() && steps.finish.outputs.continue == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tid=$(grep -oE '"test": "ft-[0-9A-Za-z_-]+"' finish-test.txt 2>/dev/null | head -1 | cut -d'"' -f4 || true)
+          if [ -n "$tid" ] && gh release view finish-tests --json assets -q '.assets[].name' \
+              | grep -qE "^$tid-.+-(depth|lines)\.mp4$"; then
+            gh api -X POST "repos/${{ github.repository }}/actions/workflows/finish-check.yml/dispatches" \
+              -f ref=main -f "inputs[tests]=$tid"
+            echo "finish-check started for $tid"
+          else
+            echo "no finishes of this test on the release to check"
+          fi
       - name: Summary
         if: always()
         run: |
