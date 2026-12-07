@@ -213,6 +213,30 @@ def test_a_sheet_cut_to_several_views_gives_each_as_a_still_in_order(tmp_path):
     assert len(steps.finish_refs(proj, s, steps.finish_config(proj))) == 1
 
 
+@needs_ffmpeg
+def test_a_finish_is_painted_from_everyone_in_its_render(tmp_path):
+    pytest.importorskip("PIL")
+    proj = copy_project(tmp_path)
+    hands = proj.shot("1-03")                                 # "CU small hands dart in and turn the rice"
+    assert [r.stem for r in proj.refs_for(hands, limit=9)] == ["style"]       # the words name no one
+    assert steps.finish_cast(proj, hands) == ["tsumugi"]                       # her hands, in her sleeves
+    cfg = steps.finish_config(proj)
+    assert [r.name.split(".")[0] for r in steps.finish_refs(proj, hands, cfg)] == ["tsumugi_ch1"]
+    s = proj.shot("1-11")                                     # "Two-shot: Sayo hands her the bowl"
+    assert steps.finish_cast(proj, s) == ["sayo", "tsumugi"]
+    assert [r.name.split(".")[0] for r in steps.finish_refs(proj, s, cfg)] == ["sayo", "tsumugi_ch1"]
+    who = cfg["who"]
+    prompt = steps.finish_prompt(proj, s, cfg, steps.finish_refs(proj, s, cfg))
+    assert who["sayo"] in prompt and who["tsumugi_ch1"] in prompt
+    face, whole = [0.07, 0.01, 0.22, 0.41], [0.0, 0.0, 0.32, 1.0]
+    cfg["crops"] = {**cfg["crops"], "tsumugi_ch1": [face, whole], "sayo": [whole, face]}
+    two = steps.finish_refs(proj, s, cfg)                      # each one's first view before anyone's second
+    assert [r.name.split(".")[0] for r in two] == ["sayo", "tsumugi_ch1"]
+    assert two == [steps.crop_ref(proj, proj.ref_path("sayo"), whole),
+                   steps.crop_ref(proj, proj.ref_path("tsumugi_ch1"), face)]
+    assert len(steps.finish_refs(proj, s, {**cfg, "max_refs": 4})) == 4
+
+
 def test_a_finish_test_tweaks_its_engines_in_memory_only(tmp_path):
     from engine.providers.kaggle import finish_test as ft
     proj = copy_project(tmp_path)
