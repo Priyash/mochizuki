@@ -1,8 +1,9 @@
 # A finished shot against its 3D, run by a program (Actions > finish-check > Run workflow): for each finish test
 # named, its finishes and its depth guide come from the release finish-tests, and engine/finish_check.py looks for
 # things made up where the 3D is open (the finish's own depth, from Depth Anything V2 Small on the CPU, against the
-# 3D's), pop-ins where the 3D is still and jumps. The reports and their pictures are the run's artifact. It reads
-# the release only, and spends nothing: no GPU, no units.
+# 3D's), pop-ins where the 3D is still and jumps. Each report and its pictures go on the release beside the test's
+# finishes (<finish>-check.json, -made-up.png, -pop-in.png, -seam.png), and in the run's artifact. It spends
+# nothing: no GPU, no units. finish-test starts it for each test whose finishes reach the release.
 name: finish-check
 on:
   workflow_dispatch:
@@ -11,7 +12,7 @@ on:
         description: "Finish test ids, separated by spaces (ft-1-11-20261207-123622 ...)"
         required: true
 permissions:
-  contents: read
+  contents: write                 # the reports go on the release finish-tests, beside the finishes
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -48,6 +49,8 @@ jobs:
               python -c "import json, sys; r = json.load(open(sys.argv[1])); r.pop('pictures', None); print(json.dumps(r))" \
                 "${f%.mp4}-check.json" || true          # the report in the log too: it is read where artifacts are not
             done
+            made=$(ls "$d/$t"-*-check.json "$d/$t"-*.png 2>/dev/null || true)
+            if [ -n "$made" ]; then gh release upload finish-tests $made --clobber; fi
           done
       - uses: actions/upload-artifact@v7
         with:
