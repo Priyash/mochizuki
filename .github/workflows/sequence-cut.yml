@@ -1,0 +1,45 @@
+# A sequence to watch (Actions > sequence-cut > Run workflow, or the last test of a finish-test chain): its shots
+# one after another, each in its newest AI finish from the release finish-tests, under the chapter's dialogue
+# (engine/sequence.py). A shot not finished yet keeps its 3D render from the chapter's 3D cut (release cgi-chN).
+# The sequence, its report and subtitles go on the release finish-tests as seq-<first>-<last>-<UTC>.*. It spends
+# nothing: no GPU, no units.
+name: sequence-cut
+on:
+  workflow_dispatch:
+    inputs:
+      shots:
+        description: "The shots: a run (1-01..1-17) or a list (1-04,1-05)"
+        required: true
+      tests:
+        description: "Only these finish tests, comma-separated (empty: each shot's newest)"
+        default: ""
+permissions:
+  contents: write                 # the sequence goes on the release finish-tests
+jobs:
+  cut:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      - name: Cut the sequence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHOTS: ${{ inputs.shots }}
+          TESTS: ${{ inputs.tests }}
+        run: |
+          if ! [[ "$SHOTS" =~ ^[0-9]+-[0-9]+((\.\.|,)[0-9]+-[0-9]+)*$ ]]; then echo "not shots: $SHOTS"; exit 2; fi
+          python -m engine sequence-cut "$SHOTS" ${TESTS:+--tests "$TESTS"} --upload | tee sequence.txt
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Sequence ${{ inputs.shots }}"
+            echo
+            echo '```'
+            cat sequence.txt 2>/dev/null | head -80
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

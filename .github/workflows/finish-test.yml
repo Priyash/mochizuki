@@ -68,6 +68,16 @@ on:
       character_step:
         description: "This test's render only: characters on ones (1), twos (2) or threes (3); empty: the film's own (config cgi.character_step)"
         default: ""
+      colab_only:
+        description: "both: race on Colab alone (Kaggle's GPU hours are kept for the account's other notebooks)"
+        type: boolean
+        default: false
+      then:
+        description: "Shots to finish next, one test each, comma-separated: when this test is done, the next starts with the same settings (a test that fails stops the chain)"
+        default: ""
+      sequence:
+        description: "With then: when the last test is done, cut these shots into a sequence (1-01..1-17)"
+        default: ""
 concurrency:
   # one test at a time on each: Kaggle runs at most two GPU sessions. A race asks Colab for GPUs, so it never
   # runs beside colab-run (the one Colab runner): a VM one of them opened would be stopped by the other.
@@ -243,10 +253,12 @@ jobs:
               if [ "${{ inputs.kaggle_fresh }}" = "true" ]; then fresh="--kaggle-fresh"; fi
               python -m engine finish-test --resume "${{ inputs.resume }}" $fresh --work finish-work | tee finish-test.txt
             else
+              role=""
+              if [ "${{ inputs.colab_only }}" = "true" ]; then role="--kaggle-role off"; fi
               python -m engine finish-test "$SHOT" --engine "${{ inputs.engine }}" --controls "${{ inputs.controls }}" \
                 --backend both --minutes "${{ inputs.minutes }}" --every "${{ inputs.every }}" \
                 --race-hours "${{ inputs.race_hours }}" --colab-minutes "${{ inputs.colab_minutes }}" \
-                --work finish-work --chosen-refs "${tweak[@]}" | tee finish-test.txt
+                --work finish-work --chosen-refs $role "${tweak[@]}" | tee finish-test.txt
             fi
             code=${PIPESTATUS[0]}
             set -e
@@ -290,7 +302,11 @@ jobs:
           gh api -X POST "repos/${{ github.repository }}/actions/workflows/finish-test.yml/dispatches" -f ref=main \
             -f "inputs[backend]=${{ inputs.backend }}" -f "inputs[resume]=${{ steps.finish.outputs.continue }}" \
             -f "inputs[shot]=$SHOT" -f "inputs[size]=$SIZE" -f "inputs[controls]=${{ inputs.controls }}" \
-            -f "inputs[character_step]=${{ inputs.character_step }}"
+            -f "inputs[character_step]=${{ inputs.character_step }}" -f "inputs[engine]=${{ inputs.engine }}" \
+            -f "inputs[then]=${{ inputs.then }}" -f "inputs[sequence]=${{ inputs.sequence }}" \
+            -f "inputs[tweaks]=${{ inputs.tweaks }}" -f "inputs[colab_only]=${{ inputs.colab_only }}" \
+            -f "inputs[minutes]=${{ inputs.minutes }}" -f "inputs[colab_minutes]=${{ inputs.colab_minutes }}" \
+            -f "inputs[every]=${{ inputs.every }}" -f "inputs[race_hours]=${{ inputs.race_hours }}"
       - name: Check the finishes against the 3D (the finish-check workflow; no GPU, no units)
         # A program looks for things made up where the 3D is open, pop-ins and jumps, so nobody has to find
         # them by eye first. It reads the test's finishes from the release, once they are there.
@@ -306,6 +322,32 @@ jobs:
             echo "finish-check started for $tid"
           else
             echo "no finishes of this test on the release to check"
+          fi
+      - name: The next shot of the chain, or the sequence once the chain is done
+        # Only after a test that is done and came out whole: a failed one stops the chain for the owner to see.
+        if: success() && steps.finish.outputs.continue == '' && inputs.collect == '' && (inputs.then != '' || inputs.sequence != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          THEN: ${{ inputs.then }}
+          SEQUENCE: ${{ inputs.sequence }}
+          TWEAKS: ${{ inputs.tweaks }}
+        run: |
+          if [ -n "$THEN" ]; then
+            next="${THEN%%,*}"
+            rest=""
+            if [ "$next" != "$THEN" ]; then rest="${THEN#*,}"; fi
+            gh api -X POST "repos/${{ github.repository }}/actions/workflows/finish-test.yml/dispatches" -f ref=main \
+              -f "inputs[shot]=$next" -f "inputs[then]=$rest" -f "inputs[sequence]=$SEQUENCE" \
+              -f "inputs[engine]=${{ inputs.engine }}" -f "inputs[backend]=${{ inputs.backend }}" \
+              -f "inputs[controls]=${{ inputs.controls }}" -f "inputs[size]=$SIZE" -f "inputs[tweaks]=$TWEAKS" \
+              -f "inputs[character_step]=${{ inputs.character_step }}" -f "inputs[colab_only]=${{ inputs.colab_only }}" \
+              -f "inputs[minutes]=${{ inputs.minutes }}" -f "inputs[colab_minutes]=${{ inputs.colab_minutes }}" \
+              -f "inputs[every]=${{ inputs.every }}" -f "inputs[race_hours]=${{ inputs.race_hours }}"
+            echo "next in the chain: $next${rest:+ (then $rest)}"
+          else
+            gh api -X POST "repos/${{ github.repository }}/actions/workflows/sequence-cut.yml/dispatches" -f ref=main \
+              -f "inputs[shots]=$SEQUENCE"
+            echo "the chain is done: sequence-cut started for $SEQUENCE"
           fi
       - name: Summary
         if: always()
