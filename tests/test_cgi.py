@@ -347,6 +347,9 @@ FAKE_BLENDER = textwrap.dedent('''
         for f in range(first, last + 1):
             png(os.path.join(out, f"{f:04d}.png"), 64, 36, os.environ.get("FAKE_FLAT") == "1")
             print("CGI " + json.dumps({"event": "render.frame", "frame": f, "of": last, "seconds": 0.01}))
+        if plan["output"].get("guides"):                                 # what the camera sees, as guides.seen
+            print("CGI " + json.dumps({"event": "guide.seen", "msg": "", "seen": {"sea": 0.4, "tsumugi": 0.35,
+                                                                                    "sky": 0.25}}))
         for g, folder in plan["output"].get("guides", {}).items():      # the AI finish's guide passes
             os.makedirs(folder, exist_ok=True)
             for f in range(first, last + 1):
@@ -399,6 +402,8 @@ def test_render_with_guides_encodes_each_beside_the_shots_clip(proj, fake_blende
     for g, f in r["guides"].items():
         assert Path(f).exists() and Path(f).name == f"1-05.{g}.mp4"
     assert steps.guide_clip(proj, "1-05", "depth") == Path(r["guides"]["depth"])   # where the finish looks
+    assert Path(r["seen"]).name == "1-05.seen.json"                                 # what the camera saw
+    assert steps.guide_seen(proj, "1-05") == {"sea": 0.4, "tsumugi": 0.35, "sky": 0.25}
     with pytest.raises(ValueError, match="no guide pass"):
         planner.build(proj, "1-05", guides=("normals",))
 
@@ -462,10 +467,16 @@ def test_guides_render_sharp_on_black_and_put_the_scene_back(tmp_path):
                           "view": sc.view_settings.view_transform,
                           "sky": [n.inputs["Strength"].default_value for n in bg]}})
         guides._render_frames = frames
+        said = []
+        for o in [o for o in sc.objects if o.type == "MESH"]:          # the start-up scene's cube
+            bpy.data.objects.remove(o)
+        bpy.ops.mesh.primitive_cube_add(size=2.0, location=(0, 0, -6))
+        bpy.context.active_object.name = "box.part"
+        ob.location = (0, 0, 0)
         plan = {{"guides": ["depth", "lines"], "frame_range": [1, 1],
                  "output": {{"guides": {{"depth": {str(tmp_path / "d")!r}, "lines": {str(tmp_path / "l")!r}}}}}}}
-        guides.render_guides(plan, lambda *a, **k: None)
-        print(json.dumps({{"seen": seen, "dof": cam.dof.use_dof, "lamp": lamp.hide_render,
+        guides.render_guides(plan, lambda event, msg="", **k: said.append((event, k)))
+        print(json.dumps({{"seen": seen, "said": said, "dof": cam.dof.use_dof, "lamp": lamp.hide_render,
                            "world_back": sc.world == sky, "view": sc.view_settings.view_transform}}))
     '''))
     out = subprocess.run([BPY, str(script)], capture_output=True, text=True, check=True).stdout
@@ -474,6 +485,8 @@ def test_guides_render_sharp_on_black_and_put_the_scene_back(tmp_path):
     assert depth == {"guide": "depth", "dof": False, "lamp": True, "view": "Raw", "sky": [0.0]}   # disparity as is
     assert lines == {"guide": "lines", "dof": False, "lamp": True, "view": "Standard", "sky": [0.0]}
     assert r["dof"] is True and r["lamp"] is False and r["world_back"] and r["view"] != "Raw"
+    looked = dict(r["said"])["guide.seen"]["seen"]                  # the box fills the middle, the sky the rest
+    assert set(looked) == {"box", "sky"} and 0 < looked["box"] < 1 and abs(sum(looked.values()) - 1) < 0.01
 
 
 @needs_ffmpeg

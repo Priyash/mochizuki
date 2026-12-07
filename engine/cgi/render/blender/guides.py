@@ -1,8 +1,12 @@
 """Guide passes for the AI finish, rendered after the shot's own frames, from the same scene:
 
     depth   every surface by its inverse distance from the camera (disparity, as depth estimators
-            give it): the nearest surface the camera sees white, the far end of the shot black
+            give it): the nearest surface the camera sees white, the far end of the shot a dark grey
+            that still stands apart from the sky's black, so the horizon and the far set are shown
     lines   the ink lines and the drawn face parts (eyes, brows, mouth), white on black
+
+With any guide, what the camera sees is reported too (guide.seen: each object's share of the frame,
+by name before its first dot, and the sky's), so the finish's prompt names only what is in the frame.
 
 Both are sharp (no depth of field) on a black world, with the lights off: they are all emission.
 What a pass changes (materials, the ink's colour, the world, colour management, focus, lights) is
@@ -21,6 +25,7 @@ INK = "ink"                    # toon.outline_material's name (Blender may add .
 DEPTH_PERCENTILES = (0.02, 0.98)
 DEPTH_SAMPLES = 3              # frames sampled (first, middle, last) to fit the depth range
 DEPTH_GRID = (48, 27)          # rays across the frame at each sampled frame
+DEPTH_FLOOR = 0.06             # the farthest surface's grey: the sky (no surface) alone is black
 
 
 def _emission(name: str, rgb) -> bpy.types.Material:
@@ -37,8 +42,10 @@ def _emission(name: str, rgb) -> bpy.types.Material:
 
 def _depth_material(near: float, far: float) -> bpy.types.Material:
     """Emission by inverse view depth (near / z), stretched so the nearest surface is 1 (white) and
-    `far` is 0 (black): the disparity maps the finish model learned from. A straight ramp from near to
-    far flattened a close-up face into one grey; in disparity the face keeps its relief."""
+    `far` is DEPTH_FLOOR: the disparity maps the finish model learned from. A straight ramp from near to
+    far flattened a close-up face into one grey; in disparity the face keeps its relief. The far end is
+    a dark grey, not black: a distant sea or hillside faded into the black sky, and with no horizon in
+    its guide the finish painted whatever its prompt named there."""
     mat = bpy.data.materials.new("guide.depth")
     mat.use_nodes = True
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
@@ -53,7 +60,7 @@ def _depth_material(near: float, far: float) -> bpy.types.Material:
     rng.clamp = True
     rng.inputs["From Min"].default_value = near / far
     rng.inputs["From Max"].default_value = 1.0
-    rng.inputs["To Min"].default_value = 0.0
+    rng.inputs["To Min"].default_value = DEPTH_FLOOR
     rng.inputs["To Max"].default_value = 1.0
     links.new(cam.outputs["View Z Depth"], inv.inputs[1])
     links.new(inv.outputs["Value"], rng.inputs["Value"])
@@ -82,6 +89,31 @@ def _seen_depths(scene, cam) -> list[float]:
             if hit and (z := (loc - origin).dot(fwd)) > 0:
                 zs.append(z)
     return zs
+
+
+def seen(scene, first: int, last: int) -> dict[str, float]:
+    """What the camera sees over the shot (its first, middle and last frames): each object's share of the
+    frame, by its name before the first dot (tsumugi.back3 is tsumugi), and the sky's (rays that hit
+    nothing). Largest first, to three places."""
+    cam = scene.camera
+    count: dict[str, int] = {}
+    rays = 0
+    for f in sorted({first, (first + last) // 2, last})[:DEPTH_SAMPLES]:
+        scene.frame_set(f)
+        bpy.context.view_layer.update()
+        dg = bpy.context.evaluated_depsgraph_get()
+        m = cam.matrix_world
+        origin = m.translation
+        tr, _, bl, tl = cam.data.view_frame(scene=scene)
+        for i in range(DEPTH_GRID[0]):
+            for j in range(DEPTH_GRID[1]):
+                u, v = (i + 0.5) / DEPTH_GRID[0], (j + 0.5) / DEPTH_GRID[1]
+                ray = (m @ (tl + (tr - tl) * u + (bl - tl) * v) - origin).normalized()
+                hit, _, _, _, ob, _ = scene.ray_cast(dg, origin, ray)
+                name = ob.name.split(".")[0] if hit and ob is not None else "sky"
+                count[name] = count.get(name, 0) + 1
+                rays += 1
+    return {k: round(n / rays, 3) for k, n in sorted(count.items(), key=lambda kv: -kv[1])} if rays else {}
 
 
 def depth_range(scene, first: int, last: int) -> tuple[float, float]:
@@ -146,6 +178,7 @@ def render_guides(plan: dict, say) -> None:
     for o in lights:                       # a guide is all emission: lights would only cost shadow maps
         o.hide_render = True
     try:
+        say("guide.seen", "", seen=seen(sc, first, last))
         if "depth" in wanted:
             near, far = depth_range(sc, first, last)
             inks = [m for o in _meshes() for m in o.modifiers if m.type == "SOLIDIFY" and m.name == INK]

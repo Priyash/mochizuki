@@ -154,7 +154,7 @@
       "vram_headroom_gb": 2.5
     },
     "ai_finish": {
-      "_note": "The AI finish (worker WanFinish): repaints a shot's 3D render in the reference stills' look, guided by the render's depth (or lines), with Wan VACE. Render the shot first with guides: `python -m engine cgi render 1-05 --size 1280x720 --guides`, and test one shot outside the ledger with `python -m engine finish-test 1-05` (.github/workflows/finish-test.yml). This base setting is the cheap check: Wan2.1-VACE-1.3B at 832x480 (the 1.3B model is trained for 480p); ai_finish_720 is the 14B at 720p. style replaces style.txt in the finish's prompt: style.txt describes the 3D render's toon look, the finish paints the look of the approved stills. The stills are the shot's subjects, never the style scene (its people are not the cast); crops cuts a character sheet to its front view (x, y, width, height as fractions) and who says who each still shows. auto: false keeps it out of the producer's loop until the owner has looked at a first shot; use_in_cut: false keeps finished shots out of the cut until approved. fps 24 (the owner's choice on 7 Dec): the finish is made at the film's frame rate, with no frames repeated, from renders on ones. gpu_seconds_per_output_second is a guess until a run measures it (24 fps takes about 1.5x the work of 16).",
+      "_note": "The AI finish (worker WanFinish): repaints a shot's 3D render in the reference stills' look, guided by the render's depth (or lines), with Wan VACE. Render the shot first with guides: `python -m engine cgi render 1-05 --size 1280x720 --guides`, and test one shot outside the ledger with `python -m engine finish-test 1-05` (.github/workflows/finish-test.yml). This base setting is the cheap check: Wan2.1-VACE-1.3B at 832x480 (the 1.3B model is trained for 480p); ai_finish_720 is the 14B at 720p. style replaces style.txt in the finish's prompt: style.txt describes the 3D render's toon look, the finish paints the look of the approved stills. The stills are the shot's subjects, never the style scene (its people are not the cast); crops cuts a character sheet to its front view (x, y, width, height as fractions) and who says who each still shows. auto: false keeps it out of the producer's loop until the owner has looked at a first shot; use_in_cut: false keeps finished shots out of the cut until approved. fps 24 (the owner's choice on 7 Dec): the finish is made at the film's frame rate, with no frames repeated, from renders on ones. gpu_seconds_per_output_second is a guess until a run measures it (24 fps takes about 1.5x the work of 16). crops gives each sheet its views: the whole figure, and close-ups used when the shot's words say one of their match words (her laughing-with-flour close-up for 'Tsumugi laughing, flour on her nose'), so a detail of the moment is hers from the first frame. The prompt names only what the 3D camera sees (the render's seen.json, in things' words) and the scene's light (light, by scene): given the whole scene's words, the finish painted a house and a lantern into a close-up whose camera sees only the sea and the sky.",
       "model": "Wan-AI/Wan2.1-VACE-1.3B-diffusers",
       "control": "depth",
       "width": 832,
@@ -174,17 +174,186 @@
       "style": "3D CGI animated feature film still: stylised 3D characters with soft rounded features and large expressive eyes, soft subsurface-lit skin, finely detailed hair, woven cotton cloth with visible stitching and wear, physically based materials, soft global illumination with warm practical light and a gentle rim light, rich natural colour, cinematic 16:9 framing. No text, no logos, no watermark.",
       "crops": {
         "tsumugi_ch1": [
-          0.0,
-          0.0,
-          0.32,
-          1.0
+          {
+            "name": "front",
+            "box": [
+              0.0,
+              0.0,
+              0.32,
+              1.0
+            ]
+          },
+          {
+            "name": "laughing, flour on her nose",
+            "box": [
+              0.7987,
+              0.0496,
+              0.1719,
+              0.2812
+            ],
+            "match": [
+              "laugh",
+              "laughs",
+              "laughing",
+              "flour"
+            ]
+          },
+          {
+            "name": "tears in wide eyes",
+            "box": [
+              0.7987,
+              0.3545,
+              0.1719,
+              0.2802
+            ],
+            "match": [
+              "tears",
+              "teary",
+              "shocked",
+              "afraid",
+              "frightened"
+            ]
+          },
+          {
+            "name": "crying into her hands",
+            "box": [
+              0.7987,
+              0.6584,
+              0.1719,
+              0.2942
+            ],
+            "match": [
+              "cries",
+              "crying",
+              "sobs",
+              "sobbing",
+              "weeps",
+              "weeping"
+            ]
+          },
+          {
+            "name": "face",
+            "box": [
+              0.0661,
+              0.0108,
+              0.2224,
+              0.4095
+            ],
+            "match": [
+              "cu",
+              "ecu",
+              "close-up",
+              "close"
+            ]
+          }
         ],
         "sayo": [
-          0.0,
-          0.0,
-          0.325,
-          1.0
+          {
+            "name": "front",
+            "box": [
+              0.0,
+              0.0,
+              0.325,
+              1.0
+            ]
+          },
+          {
+            "name": "the mallet raised",
+            "box": [
+              0.8149,
+              0.333,
+              0.1827,
+              0.3351
+            ],
+            "match": [
+              "swing",
+              "swings",
+              "swinging",
+              "mallet",
+              "pounds",
+              "pounding"
+            ]
+          },
+          {
+            "name": "sad, eyes wet",
+            "box": [
+              0.8149,
+              0.6778,
+              0.1827,
+              0.3179
+            ],
+            "match": [
+              "tears",
+              "sad",
+              "sorrow",
+              "grief",
+              "grieves",
+              "misty",
+              "weeps",
+              "cries"
+            ]
+          },
+          {
+            "name": "gentle smile",
+            "box": [
+              0.8149,
+              0.0043,
+              0.1827,
+              0.319
+            ],
+            "match": [
+              "cu",
+              "ecu",
+              "close-up",
+              "close",
+              "smile",
+              "smiles"
+            ]
+          }
         ]
+      },
+      "light": {
+        "1A": "Tsukimi night in autumn, just after dusk: cool silver moonlight and warm amber light, deep indigo shadows.",
+        "1B": "Blue winter dusk, the first snow falling: cold blue light with one warm amber glow.",
+        "1C": "A winter night indoors: warm firelight from low down and cool blue snow-light through paper.",
+        "2A": "High summer midday: bright sunlight, saturated greens, heat shimmer.",
+        "2B": "A summer noon indoors: bright, soft daylight from outside.",
+        "2C": "After the blast: flat, colourless grey light, ash falling like snow.",
+        "2D": "Obon dusk: deep blue twilight, small warm glows.",
+        "3A": "Dusk, years later: a low rust-orange sun, long shadows, bright sparks.",
+        "3B": "Low, warm evening light indoors.",
+        "3C": "Overcast grey daylight.",
+        "3D": "Dusk on the day of leaving: orange sky light, long shadows.",
+        "3E": "A small dim cabin, weightless: soft instrument light.",
+        "4A": "Inside a lunar lava tube: cold white lamp light, vivid green, lunar grey.",
+        "4B": "A moonquake: red warning light and swinging lamp light through falling dust.",
+        "4C": "After the quake: darkness, then small warm lights returning through settling dust.",
+        "5A": "Obon on the Moon: lunar sunrise light from above and warm golden light.",
+        "5B": "Night on the crater rim: a black sky, the Milky Way, warm gold light.",
+        "5C": "Night in the lunar colony: warm light rising, cool starlight.",
+        "5D": "Earth, many years later: cold silver moonlight.",
+        "5E": "Two low suns: warm golden light over water."
+      },
+      "things": {
+        "sky": "the sky",
+        "sea": "the sea",
+        "moon": "the full moon",
+        "eaves": "the porch's eaves and posts",
+        "floor.wood": "the wooden porch boards",
+        "floor.snow": "snow on the ground",
+        "floor.tatami": "tatami mats",
+        "floor": "the floor",
+        "hearth": "a sunken hearth with a low fire",
+        "shoji": "paper shoji screens",
+        "mortar": "a stone mortar",
+        "mallet": "a wooden mallet",
+        "rice": "steaming rice in the mortar",
+        "lantern": "a paper lantern",
+        "pampas": "pampas grass in a vase",
+        "dumplings": "white rice dumplings stacked on a stand",
+        "bowl": "a small ceramic bowl",
+        "cushion": "a floor cushion",
+        "tray": "a lacquer tray"
       },
       "who": {
         "tsumugi_ch1": "Tsumugi, a seven-year-old girl: a short black bob with a soft fringe, large dark eyes, an indigo sashiko-stitched cotton jacket over a cream crossed-collar top, dark trousers, straw sandals.",

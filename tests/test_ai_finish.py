@@ -177,7 +177,8 @@ def test_the_finish_never_takes_the_style_scene_and_cuts_a_sheet_to_one_view(tmp
     assert [r.stem for r in proj.refs_for(s)] == ["style", "tsumugi_ch1"]            # keyframes: style first
     cfg = steps.finish_config(proj)
     refs = steps.finish_refs(proj, s, cfg)
-    assert len(refs) == 1 and refs[0].name.startswith("tsumugi_ch1.")                # no style scene
+    assert len(refs) == 2 and all(r.name.startswith("tsumugi_ch1.") for r in refs)   # no style scene: her
+    # sheet's front view, then the close-up her moment asks for (laughing, flour on her nose)
     assert refs[0].parent == proj.media / "finished" / "refs"                         # never in the refs release
     sheet = image.open(proj.ref_path("tsumugi_ch1")).size
     assert image.open(refs[0]).size == (round(sheet[0] * 0.32), sheet[1])            # the front view only
@@ -221,7 +222,7 @@ def test_a_finish_is_painted_from_everyone_in_its_render(tmp_path):
     assert [r.stem for r in proj.refs_for(hands, limit=9)] == ["style"]       # the words name no one
     assert steps.finish_cast(proj, hands) == ["tsumugi"]                       # her hands, in her sleeves
     cfg = steps.finish_config(proj)
-    assert [r.name.split(".")[0] for r in steps.finish_refs(proj, hands, cfg)] == ["tsumugi_ch1"]
+    assert [r.name.split(".")[0] for r in steps.finish_refs(proj, hands, cfg)] == ["tsumugi_ch1"] * 2  # + her face
     s = proj.shot("1-11")                                     # "Two-shot: Sayo hands her the bowl"
     assert steps.finish_cast(proj, s) == ["sayo", "tsumugi"]
     assert [r.name.split(".")[0] for r in steps.finish_refs(proj, s, cfg)] == ["sayo", "tsumugi_ch1"]
@@ -235,6 +236,54 @@ def test_a_finish_is_painted_from_everyone_in_its_render(tmp_path):
     assert two == [steps.crop_ref(proj, proj.ref_path("sayo"), whole),
                    steps.crop_ref(proj, proj.ref_path("tsumugi_ch1"), face)]
     assert len(steps.finish_refs(proj, s, {**cfg, "max_refs": 4})) == 4
+
+
+@needs_ffmpeg
+def test_a_sheet_gives_the_close_up_its_moment_asks_for(tmp_path):
+    pytest.importorskip("PIL")
+    proj = copy_project(tmp_path)
+    cfg = steps.finish_config(proj)
+    views = cfg["crops"]["tsumugi_ch1"]
+    box = {v["name"]: v["box"] for v in views}
+    flour = box["laughing, flour on her nose"]
+    assert steps.sheet_views(views, "cu tsumugi laughing, flour on her nose") == [box["front"], flour, box["face"]]
+    assert steps.sheet_views(views, "ms sayo swings, tsumugi (7) turns") == [box["front"]]
+    assert steps.sheet_views([0, 0, 0.5, 1], "anything") == [[0, 0, 0.5, 1]]      # one box, as before
+    assert steps.sheet_views(None, "anything") == [None]                          # the whole sheet
+    assert steps.sheet_views([{"box": [0, 0, 1, 1], "match": ["rain"]}], "sun") == [None]
+    sheet = proj.ref_path("tsumugi_ch1")
+    laugh = steps.finish_refs(proj, proj.shot("1-05"), cfg)       # "CU Tsumugi laughing, flour on her nose"
+    assert laugh == [steps.crop_ref(proj, sheet, box["front"]), steps.crop_ref(proj, sheet, flour)]
+    seam = steps.finish_refs(proj, proj.shot("1-12"), cfg)        # "CU Tsumugi traces the gold seam": no mood
+    assert seam == [steps.crop_ref(proj, sheet, box["front"]), steps.crop_ref(proj, sheet, box["face"])]
+    two = steps.finish_refs(proj, proj.shot("1-04"), cfg)         # a two-shot: both whole figures
+    assert [r.name.split(".")[0] for r in two] == ["sayo", "tsumugi_ch1"]
+
+
+def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
+    proj = copy_project(tmp_path, scenes=True)
+    cfg = steps.finish_config(proj, "ai_finish_720")
+    s = proj.shot("1-05")
+    refs = [proj.ref_path("tsumugi_ch1")]
+    assert "farmhouse" in steps.finish_prompt(proj, s, cfg, refs)          # an old render: the scene's words
+    folder = cgi_config.work_dir(proj, cgi_config.settings(proj), "1-05")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "1-05.seen.json").write_text(json.dumps({"sea": 0.35, "tsumugi": 0.33, "sky": 0.31, "mallet": 0.002}))
+    prompt = steps.finish_prompt(proj, s, cfg, refs)
+    lines = prompt.splitlines()
+    assert lines[0] == cfg["style"] and lines[1] == cfg["light"]["1A"]      # the look, then the scene's light
+    assert lines[2] == s.shot and lines[3] == "In the frame: the sea, the sky."   # her, the who line, says who
+    assert lines[4] == cfg["who"]["tsumugi_ch1"] and len(lines) == 5
+    for word in ("farmhouse", "lantern", "terraces", "mortar", "mallet"):  # none of it is in this close-up
+        assert word not in prompt
+    wide = proj.shot("1-11")
+    folder = cgi_config.work_dir(proj, cgi_config.settings(proj), "1-11")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.33, "sea": 0.33, "floor": 0.08, "sayo": 0.08,
+                                                       "mortar": 0.04, "eaves": 0.04, "lantern": 0.005}))
+    frame = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo")]).splitlines()[3]
+    assert frame == ("In the frame: the sky, the sea, the wooden porch boards, a stone mortar, "
+                     "the porch's eaves and posts, a paper lantern.")             # the set's own floor: wood
 
 
 def test_a_finish_test_tweaks_its_engines_in_memory_only(tmp_path):
@@ -286,7 +335,7 @@ def test_a_tweaked_finish_test_carries_its_tweaks_to_the_worker_and_its_summary(
     assert m["engines"]["ai_finish_720"]["conditioning_scale"] == 0.7               # what the worker reads
     job = m["jobs"][0]
     assert len(job["refs"]) == 2 and "straw sandals. Bare-headed." in job["prompt"]
-    assert "Bare-headed" not in plain["jobs"][0]["prompt"] and len(plain["jobs"][0]["refs"]) == 1
+    assert "Bare-headed" not in plain["jobs"][0]["prompt"] and len(plain["jobs"][0]["refs"]) == 2
     rel.upload(t["archive"])
     (tmp_path / "later-film").mkdir()
     fresh = copy_project(tmp_path / "later-film")                                     # a later job: config.json

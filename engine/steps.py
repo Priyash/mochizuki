@@ -6,6 +6,7 @@ SyncExecutor runs it now (mock or paid API); BatchExecutor queues it for one Kag
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import subprocess
 from dataclasses import replace
@@ -378,34 +379,91 @@ def finish_cast(p: Project, s: Shot) -> list[str]:
         return []
 
 
+def _is_box(v) -> bool:
+    return isinstance(v, (list, tuple)) and len(v) == 4 and all(isinstance(n, (int, float)) for n in v)
+
+
+def _said(words: str, terms) -> bool:
+    return any(re.search(rf"\b{re.escape(str(t).lower())}\b", words) for t in terms or [])
+
+
+def sheet_views(entry, words: str) -> list:
+    """The boxes a sheet is cut to for a shot (engines.ai_finish.crops): one box; or a list of views, each a
+    box, used always, or {"box": [...], "match": [words]}, used when the shot's words say one of them (her
+    sheet's "laughing with flour on her nose" close-up for "Tsumugi laughing, flour on her nose"). In the
+    list's order; None (the whole sheet) when nothing is given or nothing applies."""
+    if not entry:
+        return [None]
+    if _is_box(entry):
+        return [entry]
+    out = [v if _is_box(v) else v["box"] for v in entry
+           if _is_box(v) or (isinstance(v, dict) and (not v.get("match") or _said(words, v["match"])))]
+    return out or [None]
+
+
 def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
     """The stills a shot's finish is painted from: its subjects, characters first, at most max_refs. The
     subjects are those its words name and everyone in its 3D render (finish_cast): a character the render
     shows must be painted from her sheet. Never the style still: it is a whole scene, and its people are
-    not the film's cast. A character sheet is cut to the view engines.ai_finish.crops gives for it, so the
-    model sees one person; a list of boxes cuts several views of it (a face close-up and the whole
-    figure, say). Each subject's first view comes before anyone's second, so a two-shot shows both."""
+    not the film's cast. A character sheet is cut to its views for this shot (sheet_views), so the model
+    sees one person: her whole figure, and the close-up that fits the moment, whose details (flour on her
+    nose) are then hers from the first frame rather than added partway. Each subject's first view comes
+    before anyone's second, so a two-shot shows both people."""
     crops = cfg.get("crops") or {}
-    cast = [c for c in finish_cast(p, s) if not re.search(rf"\b{re.escape(c.lower())}\b", s.shot.lower())]
+    words = s.shot.lower()
+    cast = [c for c in finish_cast(p, s) if not re.search(rf"\b{re.escape(c.lower())}\b", words)]
     named = replace(s, shot=f"{s.shot} {' '.join(cast)}") if cast else s
     subjects = [r for r in p.refs_for(named, limit=len(p.references())) if not r.stem.lower().startswith("style")]
-    views: list[list[Path]] = []
-    for r in subjects:
-        boxes = crops.get(r.stem)
-        if boxes and isinstance(boxes[0], (list, tuple)):
-            views.append([crop_ref(p, r, b) for b in boxes])
-        else:
-            views.append([crop_ref(p, r, boxes) if boxes else r])
+    views = [[crop_ref(p, r, b) if b else r for b in sheet_views(crops.get(r.stem), words)] for r in subjects]
     out = [v[k] for k in range(max((len(v) for v in views), default=0)) for v in views if k < len(v)]
     return out[: int(cfg.get("max_refs", 2))]
 
 
+SEEN_MIN = 0.005          # a thing covering less of the frame than this is not named in the finish's prompt
+
+
+def guide_seen(p: Project, shot_id: str) -> dict:
+    """What the camera sees in the shot's newest whole render with guides (cgi render --guides writes it
+    beside the clip: <shot>[-preview].seen.json): each object's share of the frame, and the sky's."""
+    folder = cgi_config.work_dir(p, cgi_config.settings(p), shot_id)
+    found = [f for f in (folder / f"{shot_id}.seen.json", folder / f"{shot_id}-preview.seen.json") if f.exists()]
+    try:
+        return json.loads(max(found, key=lambda f: f.stat().st_mtime).read_text(encoding="utf-8")) if found else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def in_frame(p: Project, s: Shot, cfg: dict, seen: dict, people: set[str]) -> str:
+    """The things the camera sees, largest first, in engines.ai_finish.things' words (a set piece's own
+    material first: floor.snow), leaving out the people the prompt already describes."""
+    things = cfg.get("things") or {}
+    scene = p.scene_of(s)[0] or ""
+    from .cgi.plan import set_for  # noqa: PLC0415 - the 3D pipeline's sets
+    material = {pc["kind"]: pc.get("material") for pc in set_for(p, scene).get("pieces", [])}
+    said = [things.get(f"{name}.{material.get(name)}") or things.get(name) or name.replace("_", " ")
+            for name, share in seen.items() if share >= SEEN_MIN and name not in people]
+    said = list(dict.fromkeys(said))
+    return f"In the frame: {', '.join(said)}." if said else ""
+
+
 def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:
-    """The finish's prompt: its own look (engines.ai_finish.style, in place of style.txt, which describes
-    the 3D render's toon look), the shot, and who each of its stills shows (engines.ai_finish.who)."""
+    """The finish's prompt: its own look (engines.ai_finish.style, in place of style.txt, which describes the
+    3D render's toon look), the scene's light (engines.ai_finish.light), the shot, what the camera actually
+    sees (guide_seen) and who each of its stills shows (engines.ai_finish.who). Only what the 3D render
+    shows is named: given the whole scene's words ("a farmhouse above rice terraces, paper lanterns lit"),
+    the model painted a house and a lantern into a close-up whose camera sees only the sea and the sky.
+    A render from before the guides reported what they see keeps the scene's words."""
     who = cfg.get("who") or {}
     names = dict.fromkeys(r.name.split(".")[0] for r in refs)
-    return p.prompt(s, extra="\n".join(who[n] for n in names if n in who), style=cfg.get("style"))
+    people = "\n".join(who[n] for n in names if n in who)
+    seen = guide_seen(p, s.id)
+    if not seen:
+        return p.prompt(s, extra=people, style=cfg.get("style"))
+    own = p.prompts_dir / f"{s.id}.txt"
+    shot = own.read_text(encoding="utf-8").strip() if own.exists() else s.shot
+    light = (cfg.get("light") or {}).get(p.scene_of(s)[0] or "", "")
+    frame = in_frame(p, s, cfg, seen, {n.split("_")[0] for n in names if n in who})
+    return "\n".join(x for x in ((cfg.get("style") or "").strip(), light, shot, frame, people) if x)
 
 
 def _finish_key(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH, control: str | None = None) -> str:

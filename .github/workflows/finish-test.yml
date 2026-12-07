@@ -122,6 +122,7 @@ jobs:
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.mp4
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.depth.mp4
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.lines.mp4
+            ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.seen.json
           key: finish-test-render-${{ inputs.shot }}-${{ env.STEP }}${{ inputs.size }}-${{ env.GUIDES }}-${{ hashFiles('films/*/style_bible/*.json', 'films/*/shots.csv', 'films/*/config.json', 'engine/cgi/**', 'engine/audio/**', '!**/__pycache__/**') }}
           # Never the bytecode `python -m engine where` has just written: it differs on every run, and with it in
           # the key no render was ever found again. An older render of the same shot, size and guides is still
@@ -170,6 +171,7 @@ jobs:
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.mp4
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.depth.mp4
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.lines.mp4
+            ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.seen.json
           key: ${{ steps.render-cache.outputs.cache-primary-key }}
       - name: The ledger (read here only, to find the chosen stills if they are not approved yet)
         run: if [ -f "state/$(basename "$LEDGER")" ]; then cp "state/$(basename "$LEDGER")" "$LEDGER"; fi

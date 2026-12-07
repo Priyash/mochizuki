@@ -73,9 +73,19 @@ def _box(v: Any) -> bool:
     return 0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 - x + 1e-9 and 0 < h <= 1 - y + 1e-9
 
 
+def _view(v: Any) -> bool:
+    """One view of a sheet: a box, or {"box": [...], "match": [words], "name": "..."} (used when the shot's
+    words say one of the words)."""
+    if _box(v):
+        return True
+    return (isinstance(v, dict) and _box(v.get("box")) and set(v) <= {"box", "match", "name"}
+            and isinstance(v.get("match", []), list) and all(isinstance(w, str) and w for w in v.get("match", []))
+            and isinstance(v.get("name", ""), str))
+
+
 def crop_boxes_ok(v: Any) -> bool:
-    """What engines.ai_finish.crops gives a sheet: one box, or a list of boxes (several views of it)."""
-    return _box(v) or (isinstance(v, list) and bool(v) and all(_box(b) for b in v))
+    """What engines.ai_finish.crops gives a sheet: one box, or a list of views (steps.sheet_views)."""
+    return _box(v) or (isinstance(v, list) and bool(v) and all(_view(b) for b in v))
 
 
 def _finish_problems(engines: dict) -> list[str]:
@@ -98,13 +108,16 @@ def _finish_problems(engines: dict) -> list[str]:
             out.append(f"{where}.control: must be one of {', '.join(GUIDES)}")
         if "style" in fin and not isinstance(fin["style"], str):
             out.append(f"{where}.style: must be text")
+        for key in ("light", "things"):
+            if key in fin and not (isinstance(fin[key], dict) and all(isinstance(v, str) for v in fin[key].values())):
+                out.append(f"{where}.{key}: must map names to words")
         for key in ("crops", "who"):
             if key in fin and not isinstance(fin[key], dict):
                 out.append(f"{where}.{key}: must map reference still names to values")
         for ref, box in (fin.get("crops") or {}).items() if isinstance(fin.get("crops"), dict) else ():
             if not crop_boxes_ok(box):
-                out.append(f"{where}.crops.{ref}: must be [x, y, width, height] (or a list of them), "
-                           "fractions inside the picture")
+                out.append(f"{where}.crops.{ref}: must be [x, y, width, height], fractions inside the picture, or "
+                           "a list of such boxes and {box, match: [words]} views")
         g = fin.get("transformer_gguf")
         if g is not None and not (isinstance(g, dict) and isinstance(g.get("repo"), str)):
             out.append(f"{where}.transformer_gguf: needs repo (a Hugging Face repo with the GGUF files)")
