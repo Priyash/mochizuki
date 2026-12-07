@@ -441,7 +441,8 @@ def in_frame(p: Project, s: Shot, cfg: dict, seen: dict, people: set[str]) -> st
     from .cgi.plan import set_for  # noqa: PLC0415 - the 3D pipeline's sets
     material = {pc["kind"]: pc.get("material") for pc in set_for(p, scene).get("pieces", [])}
     said = [things.get(f"{name}.{material.get(name)}") or things.get(name) or name.replace("_", " ")
-            for name, share in seen.items() if share >= SEEN_MIN and name not in people]
+            for name, share in seen.items()
+            if isinstance(share, (int, float)) and share >= SEEN_MIN and name not in people]
     said = list(dict.fromkeys(said))
     return f"In the frame: {', '.join(said)}." if said else ""
 
@@ -452,7 +453,9 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:
     sees (guide_seen) and who each of its stills shows (engines.ai_finish.who). Only what the 3D render
     shows is named: given the whole scene's words ("a farmhouse above rice terraces, paper lanterns lit"),
     the model painted a house and a lantern into a close-up whose camera sees only the sea and the sky.
-    A render from before the guides reported what they see keeps the scene's words."""
+    Who is turned away (guide_seen's facing) is said too: told nothing, the finish turned a girl seen from
+    behind round to face the camera. A render from before the guides reported what they see keeps the
+    scene's words."""
     who = cfg.get("who") or {}
     names = dict.fromkeys(r.name.split(".")[0] for r in refs)
     people = "\n".join(who[n] for n in names if n in who)
@@ -462,8 +465,13 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:
     own = p.prompts_dir / f"{s.id}.txt"
     shot = own.read_text(encoding="utf-8").strip() if own.exists() else s.shot
     light = (cfg.get("light") or {}).get(p.scene_of(s)[0] or "", "")
-    frame = in_frame(p, s, cfg, seen, {n.split("_")[0] for n in names if n in who})
-    return "\n".join(x for x in ((cfg.get("style") or "").strip(), light, shot, frame, people) if x)
+    shown = {n.split("_")[0] for n in names if n in who}
+    frame = in_frame(p, s, cfg, seen, shown)
+    facing = seen.get("facing")
+    turned: dict[str, str] = facing if isinstance(facing, dict) else {}
+    ways = {"back": "is seen from behind", "side": "is seen in profile"}
+    turns = " ".join(f"{n.title()} {ways[w]}." for n in sorted(shown) if (w := turned.get(n, "")) in ways)
+    return "\n".join(x for x in ((cfg.get("style") or "").strip(), light, shot, frame, turns, people) if x)
 
 
 def _finish_key(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH, control: str | None = None) -> str:

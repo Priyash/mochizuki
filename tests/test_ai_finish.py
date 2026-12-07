@@ -284,6 +284,11 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     frame = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo")]).splitlines()[3]
     assert frame == ("In the frame: the sky, the sea, the wooden porch boards, a stone mortar, "
                      "the porch's eaves and posts, a paper lantern.")             # the set's own floor: wood
+    (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.4, "sayo": 0.1, "tsumugi": 0.05,
+                                                       "facing": {"sayo": "side", "tsumugi": "back"}}))
+    both = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo"), proj.ref_path("tsumugi_ch1")])
+    assert both.splitlines()[3:5] == ["In the frame: the sky.",
+                                      "Sayo is seen in profile. Tsumugi is seen from behind."]
 
 
 def test_a_finish_test_tweaks_its_engines_in_memory_only(tmp_path):
