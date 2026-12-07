@@ -19,15 +19,23 @@ H, W, N = 360, 640, 24
 def _guide():
     """The 3D's depth: a near box (a person) on the left, a floor, open sky and far sea elsewhere; still."""
     g = np.zeros((N, H, W), np.uint8)
-    g[:, 200:, :] = 15                                   # the far sea (DEPTH_FLOOR's grey)
-    g[:, 300:, :] = 60                                   # the floor
+    g[:, 200:300, :] = np.linspace(15, 28, 100, dtype=np.float32)[None, :, None].astype(np.uint8)   # the far sea
+    g[:, 300:, :] = np.linspace(60, 120, 60, dtype=np.float32)[None, :, None].astype(np.uint8)      # the floor
     g[:, 120:320, 60:180] = 220                          # someone near
     return g
 
 
-def _finish(g, rng):
-    """A finish that keeps to the guide: its shapes as greys, a little noise, and a sea that glitters."""
-    f = np.repeat((g.astype("float32") * 0.6 + 40)[..., None], 3, axis=-1)
+def _painted(rng):
+    """A clip's painted detail: a fixed texture over the whole frame (a new clip that starts over has another)."""
+    t = rng.normal(0, 14, (H // 4, W // 4)).astype("float32")
+    return np.kron(t, np.ones((4, 4), "float32"))[None, :, :, None]
+
+
+def _finish(g, rng, texture=None):
+    """A finish that keeps to the guide: its shapes as greys, painted detail, a little noise, and a sea that
+    glitters."""
+    f = np.repeat((g.astype("float32") * 0.6 + 40)[..., None], 3, axis=-1) + (
+        _painted(rng) if texture is None else texture)
     f[:, 200:300, 300:640] += rng.normal(0, 12, (N, 100, 340, 1))      # the sea's glitter, every frame
     return np.clip(f + rng.normal(0, 2, f.shape), 0, 255).astype(np.uint8)
 
@@ -60,7 +68,7 @@ def test_a_finish_that_keeps_to_its_3d_is_ok():
     g = _guide()
     f = _finish(g, rng)
     grey = f.astype("float32").mean(axis=-1)
-    assert fc.seams(grey) == []
+    assert fc.seams(grey, g) == []
     pops = fc.pop_ins(grey, g)
     assert pops["share"] <= fc.LIMITS["pop_ins"], pops["frames"]      # the sea glitters every frame: its own way
     made = fc.made_up(f, g, estimate=_estimate())
@@ -93,8 +101,11 @@ def test_steam_that_comes_where_the_3d_is_still_is_a_pop_in_and_a_jump_is_a_seam
     people[:, 40:110, 240:300] = True                                 # a face acting there is not a pop-in
     assert fc.pop_ins(grey, g, people)["share"] <= fc.LIMITS["pop_ins"]
     jump = _finish(g, rng).astype("float32")
-    jump[12:] = jump[12:, :, ::-1]                                    # the second clip starts over, mirrored
-    assert [s["frame"] for s in fc.seams(jump.mean(axis=-1))] == [12]
+    jump[12:] = _finish(g, rng)[12:]                                  # the second clip paints it all afresh
+    assert [s["frame"] for s in fc.seams(jump.mean(axis=-1), g)] == [12]
+    moved = g.copy()
+    moved[12:] = np.roll(g[12:], 40, axis=1)                          # unless the 3D's camera moves there too
+    assert fc.seams(jump.mean(axis=-1), moved) == []
 
 
 @needs_ffmpeg

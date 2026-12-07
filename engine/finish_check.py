@@ -2,13 +2,13 @@
 anyone watches the shot, and the same way every time:
 
     made_up   something near where the 3D has open space: the finish's own depth (Depth Anything V2 Small,
-              Apache 2.0, on the CPU) against the 3D's depth guide. A railing over the sea, a house or a
-              lantern where the camera sees sky comes out nearer than the 3D, which has nothing there.
+              Apache 2.0, on the CPU), where the 3D's depth guide is open, against the depth of what the 3D
+              has near. A railing over the sea, a house or a lantern where the camera sees sky comes out as
+              near as the people, where the 3D has nothing.
     pop_ins   a patch that changes suddenly where the 3D does not change: steam that comes and goes, flour
               that appears on a nose. Each patch is weighed against its own usual change over the shot, so
               the sea's glitter or a drifting cloud is not one; the people are left out (their faces act).
-    seams     a frame that changes all over, far more than the shot's frames usually do: two chained
-              clips that do not meet.
+    seams     a frame that jumps all over while the 3D stays still: two chained clips that do not meet.
 
 Frames are counted from 0, as the clip's frames are (frame 81 is the 82nd).
 
@@ -29,9 +29,12 @@ DEPTH_MODEL = "depth-anything/Depth-Anything-V2-Small-hf"   # Apache 2.0 (the la
 STILL = 1.5                    # a patch of the depth guide that changes less than this (of 255) has not moved
 POP = 4.0                      # a sudden change: this many times the patch's own usual change ...
 POP_MIN = 10.0                 # ... and at least this much (of 255)
-SEAM = 6.0                     # a frame that changes this many times the shot's usual change: a jump
+SEAM = 0.5                     # a jump: more than this share of the still patches changing at once ...
+SEAM_PATCH = 3.0               # ... each by this many times its own usual change (1-11's seam: 86%; acting: 35%)
+SEAM_MIN = 2.5                 # ... and by this much at least (of 255): a codec's ripple is not a jump
 OPEN = 0.12                    # where the 3D's disparity is at most this, the camera sees sky or far set
-NEARER = 0.15                  # the finish nearer than the 3D by this (disparity, 0-1) there: made up
+LIFT = 0.5                     # made up: an open pixel this far from the open space's own depth towards the near
+                               # things' (0 the open space, 1 what the 3D has near), in the finish's depth
 SAMPLES = 9                    # frames given to the depth model, evenly over the shot
 LIMITS = {"made_up": 0.02, "pop_ins": 0.01, "seams": 0}    # beyond these, the shot needs another look
 
@@ -68,14 +71,22 @@ def _patches(a, b: int = BLOCK):
     return a[:, : h // b * b, : w // b * b].reshape(n, h // b, b, w // b, b).mean(axis=(2, 4))
 
 
-def seams(fin) -> list[dict]:
-    """Frames that change all over from the one before, SEAM times the shot's usual change or more."""
+def seams(fin, guide) -> list[dict]:
+    """Frames that jump all over from the one before while the 3D stays still: more than half the patches where
+    the depth guide does not change, each changing SEAM_PATCH times its own usual change. A face acting fills a
+    third of a close-up at most; a camera move or a cut in the 3D changes the guide too."""
     import numpy as np  # noqa: PLC0415
     f = _blur(fin)
-    change = np.abs(np.diff(f, axis=0)).mean(axis=(1, 2))
-    usual = float(np.median(change)) or 1e-6
-    return [{"frame": int(t) + 1, "times": round(float(change[t] / usual), 1)}
-            for t in np.flatnonzero(change > SEAM * usual)]
+    d = np.diff(f, axis=0)
+    df = _patches(np.abs(d - d.mean(axis=(1, 2), keepdims=True)))
+    gb = _blur(guide)
+    still = _patches(np.abs(np.diff(gb, axis=0))) < STILL
+    jumped = still & (df > np.maximum(SEAM_PATCH * np.median(df, axis=0, keepdims=True), SEAM_MIN))
+    frac = jumped.sum(axis=(1, 2)) / np.maximum(still.sum(axis=(1, 2)), 1)
+    solid = _patches(gb[1:]) > 3                       # the 3D's own things (the sky is black from any camera)
+    moved = (~still & solid).sum(axis=(1, 2)) / np.maximum(solid.sum(axis=(1, 2)), 1)
+    calm = (still.mean(axis=(1, 2)) >= 0.5) & (moved < 0.3)     # no cut or camera move in the 3D here
+    return [{"frame": int(t) + 1, "share": round(float(frac[t]), 2)} for t in np.flatnonzero(calm & (frac > SEAM))]
 
 
 def pop_ins(fin, guide, people=None) -> dict:
@@ -125,43 +136,51 @@ def depth_anything() -> Callable:
     return estimate
 
 
-def _fit(est, guide, use):
-    """`est` scaled and shifted to `guide` over the pixels `use` (least squares, the worst fifth left out once):
-    the depth model's disparity has no units of its own."""
+def _lift(est, open_, solid):
+    """`est` (a depth model's disparity, no units) from 0 at the open space's own level (its 10th percentile)
+    to 1 at what the 3D has near (the 75th percentile of the solid pixels): how far towards the near things an
+    open pixel has come. None when the frame has too little of either, or no depth between them."""
     import numpy as np  # noqa: PLC0415
-    x, y = est[use].astype("float64"), guide[use].astype("float64")
-    if x.size < 100 or x.std() < 1e-6:
-        return est * 0 + guide.mean()
-    for _ in range(2):
-        a, b = np.polyfit(x, y, 1)
-        r = np.abs(a * x + b - y)
-        keep = r <= np.quantile(r, 0.8)
-        x, y = x[keep], y[keep]
-    return (a * est + b).astype("float32")
+    if open_.mean() < 0.02 or solid.mean() < 0.01:
+        return None, None
+    far, near = float(np.quantile(est[open_], 0.10)), float(np.quantile(est[solid], 0.75))
+    if near - far <= 1e-6:
+        return None, (far, near)
+    return (est - far) / (near - far), (far, near)
 
 
 def made_up(fin_rgb, guide, people=None, estimate: Callable | None = None) -> dict:
-    """Where the finish is nearer than the 3D by NEARER, in what the 3D leaves open (its disparity at most OPEN:
-    sky, far sea), on SAMPLES frames: each frame's share of that open space, and the masks."""
+    """Where the finish has something near in what the 3D leaves open (its disparity at most OPEN: sky, far
+    sea): on SAMPLES frames, the open pixels whose depth in the finish has come LIFT of the way to the near
+    things'. Each frame's share of the open space, the masks, and the depth model's levels (for a person to
+    weigh the finding: `levels`, open and near, and the shares at other lifts)."""
     import numpy as np  # noqa: PLC0415
     n = len(fin_rgb)
     picks = sorted({int(round(i)) for i in np.linspace(0, n - 1, min(SAMPLES, n))})
     est = (estimate or depth_anything())([fin_rgb[i] for i in picks])
-    shares, masks = [], []
+    shares, masks, levels = [], [], []
     for i, e in zip(picks, est):
         g = guide[i].astype("float32") / 255.0
-        open_ = g <= OPEN
+        open_, solid = g <= OPEN, g > OPEN
         if people is not None:
-            open_ &= ~np.asarray(people[i], dtype=bool)
-        solid = g > OPEN                           # fitted on what the 3D has near: what is made up is in the open,
-        fitted = _fit(e, g, solid if solid.mean() > 0.01 else g > 0.02)     # and would pull a fit over it askew
-        hit = open_ & (fitted - g > NEARER)
+            theirs = np.asarray(people[i], dtype=bool)
+            open_, solid = open_ & ~theirs, solid | theirs
+        lift, at = _lift(e.astype("float32"), open_, solid)
+        if lift is None:
+            shares.append(0.0)
+            masks.append(np.zeros_like(open_))
+            levels.append(None)
+            continue
+        hit = open_ & (lift > LIFT)
         masks.append(hit)
-        shares.append(float(hit.sum()) / max(int(open_.sum()), 1) if open_.sum() > 0.02 * g.size else 0.0)
+        shares.append(float(hit.sum()) / int(open_.sum()))
+        levels.append({"open": round(at[0], 3), "near": round(at[1], 3),
+                       "share_at": {str(t): round(float((open_ & (lift > t)).sum()) / int(open_.sum()), 3)
+                                    for t in (0.3, 0.5, 0.7, 0.9)}})
     worst = int(np.argmax(shares)) if shares else 0
     return {"share": round(max(shares), 4) if shares else 0.0, "frame": picks[worst] if picks else 0,
             "frames": [picks[k] for k, s in enumerate(shares) if s > LIMITS["made_up"]],
-            "masks": dict(zip(picks, masks))}
+            "levels": dict(zip(picks, levels)), "masks": dict(zip(picks, masks))}
 
 
 def _pair(before, after, out: Path, label: str) -> Path:
@@ -205,11 +224,11 @@ def check(finish: Path, guide: Path, out: Path, people: Path | None = None, dept
     p = p[:n] if p is not None else None
     grey = fin.astype("float32") @ np.array([0.299, 0.587, 0.114], dtype="float32")
     report: dict[str, Any] = {"finish": finish.name, "frames": n, "people_pass": p is not None, "pictures": []}
-    report["seams"] = seams(grey)
+    report["seams"] = seams(grey, g)
     pops = pop_ins(grey, g, p)
     report["pop_ins"] = {k: v for k, v in pops.items() if k != "hits"}
     if report["seams"]:
-        t = max(report["seams"], key=lambda s: s["times"])["frame"]
+        t = max(report["seams"], key=lambda s: s["share"])["frame"]
         report["pictures"].append(_pair(fin[t - 1], fin[t], Path(f"{out}-seam.png"),
                                         f"frames {t - 1} and {t}: the whole frame jumps").name)
     if pops["share"] > LIMITS["pop_ins"]:

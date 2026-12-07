@@ -45,6 +45,8 @@ jobs:
               case "$f" in *-side.mp4|*-preview-*) continue ;; esac
               python -m engine finish-check --finish "$f" --guide "$guide" ${people:+--people "$people"} \
                 --out "${f%.mp4}" || true
+              python -c "import json, sys; r = json.load(open(sys.argv[1])); r.pop('pictures', None); print(json.dumps(r))" \
+                "${f%.mp4}-check.json" || true          # the report in the log too: it is read where artifacts are not
             done
           done
       - uses: actions/upload-artifact@v7
