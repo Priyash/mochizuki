@@ -982,6 +982,8 @@ class WanFinish:
                 video = res.frames[0]
                 check_not_blank(video, "finish")
                 video = (np.clip(video, 0, 1) * 255).round().astype("uint8")
+                if prev is not None:     # the frames it was given back as painted, against what it was given:
+                    video = match_colour(video, video[:ov], prev[-ov:])   # a chained clip drifts a little warmer
                 if ck is not None:
                     ck.save_segment(n, video)
             clips.append(video if n == 0 else video[ov:])
@@ -1001,6 +1003,17 @@ class WanFinish:
 def _image(arr):
     from PIL import Image  # noqa: PLC0415
     return Image.fromarray(arr)
+
+
+def match_colour(video, painted, given):
+    """`video` with each colour channel moved so that `painted` (its first frames, painted from the frames it
+    was given to keep) matches `given` (those frames) in mean and spread. A chained clip comes back a little
+    warmer or cooler than the one before, and the shot would change colour where they meet."""
+    import numpy as np  # noqa: PLC0415
+    v = video.astype("float32")
+    p, g = painted.reshape(-1, 3).astype("float32"), given.reshape(-1, 3).astype("float32")
+    gain = g.std(0) / np.maximum(p.std(0), 1.0)
+    return np.clip((v - p.mean(0)) * gain + g.mean(0), 0, 255).round().astype("uint8")
 
 
 def _plain(w: int, h: int, grey: int):
