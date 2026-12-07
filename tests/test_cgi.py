@@ -452,7 +452,7 @@ def test_guides_render_sharp_on_black_and_put_the_scene_back(tmp_path):
     blender_dir = Path(rnd.__file__).parent / "blender"
     script = tmp_path / "guides.py"
     script.write_text(textwrap.dedent(f'''
-        import json, sys
+        import json, math, sys
         sys.path.insert(0, {str(blender_dir)!r})
         import bpy
         import guides
@@ -479,6 +479,10 @@ def test_guides_render_sharp_on_black_and_put_the_scene_back(tmp_path):
             bpy.data.objects.remove(o)
         bpy.ops.mesh.primitive_cube_add(size=2.0, location=(0, 0, -6))
         bpy.context.active_object.name = "box.part"
+        for who, at, turn in (("pat", -1.0, -90.0), ("kim", 1.0, 90.0)):   # a head's front is its -Y
+            bpy.ops.mesh.primitive_uv_sphere_add(radius=0.4, location=(at, 0, -4.5))
+            head = bpy.context.active_object
+            head.name, head.rotation_euler = f"{{who}}.head", (math.radians(turn), 0, 0)
         ob.location = (0, 0, 0)
         plan = {{"guides": ["depth", "lines"], "frame_range": [1, 1],
                  "output": {{"guides": {{"depth": {str(tmp_path / "d")!r}, "lines": {str(tmp_path / "l")!r}}}}}}}
@@ -498,7 +502,10 @@ def test_guides_render_sharp_on_black_and_put_the_scene_back(tmp_path):
     assert r["after"] == [50, 16]                                      # the shot's own settings back
     assert r["dof"] is True and r["lamp"] is False and r["world_back"] and r["view"] != "Raw"
     looked = dict(r["said"])["guide.seen"]["seen"]                  # the box fills the middle, the sky the rest
-    assert set(looked) == {"box", "sky"} and 0 < looked["box"] < 1 and abs(sum(looked.values()) - 1) < 0.01
+    shares = {k: v for k, v in looked.items() if k != "facing"}
+    assert set(shares) == {"box", "sky", "pat", "kim"} and 0 < looked["box"] < 1
+    assert abs(sum(shares.values()) - 1) < 0.01
+    assert looked["facing"] == {"pat": "front", "kim": "back"}       # which way each head is turned
 
 
 @needs_ffmpeg

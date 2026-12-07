@@ -114,7 +114,34 @@ def seen(scene, first: int, last: int) -> dict[str, float]:
                 name = ob.name.split(".")[0] if hit and ob is not None else "sky"
                 count[name] = count.get(name, 0) + 1
                 rays += 1
-    return {k: round(n / rays, 3) for k, n in sorted(count.items(), key=lambda kv: -kv[1])} if rays else {}
+    out: dict = {k: round(n / rays, 3) for k, n in sorted(count.items(), key=lambda kv: -kv[1])} if rays else {}
+    turned = facing(scene, sorted({first, (first + last) // 2, last}), [k for k in out if k != "sky"])
+    if turned:
+        out["facing"] = turned
+    return out
+
+
+FACING_FRONT, FACING_BACK = 0.5, -0.2   # cosine of the head's turn from the camera: front within 60 degrees,
+                                        # back past about 100 (a three-quarter back view shows hair, not a face)
+
+
+def facing(scene, frames: list[int], names: list[str]) -> dict[str, str]:
+    """Which way each person the camera sees is turned from it over `frames`: front, side or back, by their
+    head's front (its -Y) against the way to the camera, on average. A bob seen from behind is a round dark
+    shape in the depth guide: told nothing, the finish turned her round to face the camera."""
+    turns: dict[str, list[float]] = {}
+    for f in frames:
+        scene.frame_set(f)
+        bpy.context.view_layer.update()
+        cam_at = scene.camera.matrix_world.translation
+        for name in names:
+            head = scene.objects.get(f"{name}.head")
+            if head is not None:
+                m = head.matrix_world
+                turns.setdefault(name, []).append(
+                    (m.to_3x3() @ Vector((0.0, -1.0, 0.0))).normalized().dot((cam_at - m.translation).normalized()))
+    return {n: ("front" if (c := sum(v) / len(v)) > FACING_FRONT else "back" if c < FACING_BACK else "side")
+            for n, v in turns.items()}
 
 
 def depth_range(scene, first: int, last: int) -> tuple[float, float]:
