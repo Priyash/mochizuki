@@ -6,7 +6,9 @@ SyncExecutor runs it now (mock or paid API); BatchExecutor queues it for one Kag
 from __future__ import annotations
 
 import hashlib
+import re
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 from .cgi import config as cgi_config
@@ -366,20 +368,35 @@ def crop_ref(p: Project, ref: Path, box) -> Path:
     return out
 
 
+def finish_cast(p: Project, s: Shot) -> list[str]:
+    """Who is in the shot's 3D render: its acting sheet's characters. The shot's words may not name them
+    all ("Sayo hands her the bowl", "both look up", "small hands"). Empty when the sheet cannot be read."""
+    from .cgi.acting import direction as dirn  # noqa: PLC0415 - the acting sheets are the 3D pipeline's
+    try:
+        return [str(c) for c in dirn.direction_for(p, s.id).characters]
+    except Exception:  # noqa: BLE001 - no sheet: the words alone choose the stills
+        return []
+
+
 def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
-    """The stills a shot's finish is painted from: its subjects, characters first, at most max_refs.
-    Never the style still: it is a whole scene, and its people are not the film's cast. A character
-    sheet is cut to the view engines.ai_finish.crops gives for it, so the model sees one person; a list
-    of boxes cuts several views of it, in order (a face close-up before the whole figure, say)."""
+    """The stills a shot's finish is painted from: its subjects, characters first, at most max_refs. The
+    subjects are those its words name and everyone in its 3D render (finish_cast): a character the render
+    shows must be painted from her sheet. Never the style still: it is a whole scene, and its people are
+    not the film's cast. A character sheet is cut to the view engines.ai_finish.crops gives for it, so the
+    model sees one person; a list of boxes cuts several views of it (a face close-up and the whole
+    figure, say). Each subject's first view comes before anyone's second, so a two-shot shows both."""
     crops = cfg.get("crops") or {}
-    subjects = [r for r in p.refs_for(s, limit=len(p.references())) if not r.stem.lower().startswith("style")]
-    out: list[Path] = []
+    cast = [c for c in finish_cast(p, s) if not re.search(rf"\b{re.escape(c.lower())}\b", s.shot.lower())]
+    named = replace(s, shot=f"{s.shot} {' '.join(cast)}") if cast else s
+    subjects = [r for r in p.refs_for(named, limit=len(p.references())) if not r.stem.lower().startswith("style")]
+    views: list[list[Path]] = []
     for r in subjects:
         boxes = crops.get(r.stem)
         if boxes and isinstance(boxes[0], (list, tuple)):
-            out += [crop_ref(p, r, b) for b in boxes]
+            views.append([crop_ref(p, r, b) for b in boxes])
         else:
-            out.append(crop_ref(p, r, boxes) if boxes else r)
+            views.append([crop_ref(p, r, boxes) if boxes else r])
+    out = [v[k] for k in range(max((len(v) for v in views), default=0)) for v in views if k < len(v)]
     return out[: int(cfg.get("max_refs", 2))]
 
 
