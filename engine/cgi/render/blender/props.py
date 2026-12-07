@@ -22,6 +22,12 @@ COLOURS = {
     "tatami": [0.62, 0.6, 0.38], "snow": [0.88, 0.92, 1.0], "ground": [0.3, 0.32, 0.25],
     "sea": [0.02, 0.05, 0.12], "moon": [1.0, 0.95, 0.82], "ash": [0.12, 0.11, 0.1], "ember": [1.0, 0.42, 0.12],
     "grass": [0.85, 0.78, 0.6], "stem": [0.45, 0.42, 0.3], "shoji": [0.86, 0.88, 0.95],
+    # the Noto coast (chapter_styles 1): paddies harvested to stubble, their earth levees, rice drying on its
+    # racks, glazed black roof tiles, lit windows, black pines, the rock of an islet, far ridges paler with distance
+    "paddy": [0.42, 0.33, 0.16], "levee": [0.2, 0.21, 0.11], "sheaf": [0.72, 0.55, 0.24],
+    "roof_tile": [0.045, 0.045, 0.06], "plaster": [0.78, 0.76, 0.7], "window": [1.0, 0.66, 0.3],
+    "bark": [0.22, 0.16, 0.12], "pine": [0.07, 0.15, 0.09], "rock": [0.2, 0.19, 0.19],
+    "ridge_near": [0.06, 0.08, 0.14], "ridge_far": [0.11, 0.14, 0.24],
 }
 
 
@@ -282,9 +288,185 @@ def shoji(kit: Kit, size=(3.6, 2.0), **_):
     return panel
 
 
+# ---------------------------------------------------------------- the land: the Noto coast
+# The place is built, not left to the AI finish: held to the 3D on the set, the finish paints what is here, the
+# same from every shot, where told only "terraces down to the sea" it would make its own up for each shot (or,
+# held firmly, paint an empty sea). Chapter 1 (chapter_styles.json): a farmhouse above rice terraces and the sea
+# on the Noto coast, facing the bay, the mountains far across it.
+def _between(bm, a, b, r0: float, r1: float, segments: int = 8) -> None:
+    """A tapered cylinder from point `a` to point `b` (a trunk or a branch)."""
+    va, vb = Vector(a), Vector(b)
+    d = vb - va
+    rot = Vector((0, 0, 1)).rotation_difference(d.normalized()).to_matrix().to_4x4()
+    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=segments, radius1=r0, radius2=r1,
+                          depth=d.length, matrix=Matrix.Translation((va + vb) / 2) @ rot)
+
+
+def _quads(bm, rows: list) -> None:
+    """Faces between consecutive rows of points, each row the same length."""
+    vs = [[bm.verts.new(p) for p in row] for row in rows]
+    for a, b in zip(vs, vs[1:]):
+        for k in range(len(a) - 1):
+            bm.faces.new((a[k], a[k + 1], b[k + 1], b[k]))
+
+
+def terraces(kit: Kit, steps: int = 13, width: float = 90.0, run: float = 2.4, drop: float = 0.45,
+             top: float = -0.7, wobble: float = 0.7, seed: int = 11, snow: bool = False, **_):
+    """Tanada: small rice paddies stepping down the hill to the sea, each edge curving as the slope does (the
+    Noto coast's senmaida), harvested to stubble, or under snow. The origin is the top step's back edge, at the
+    middle; the steps run to +Y, each `run` deep and `drop` lower, the first `top` below it."""
+    rng = random.Random(seed)
+    n = max(8, int(width))
+    xs = [-width / 2 + width * i / n for i in range(n + 1)]
+    shape = [(rng.uniform(0, math.tau), rng.uniform(0, math.tau), rng.uniform(0.16, 0.3)) for _ in range(steps + 1)]
+
+    def edge(i: int, x: float) -> float:
+        a, b, f = shape[i]
+        return i * run + wobble * math.sin(x * f + a) + 0.5 * wobble * math.sin(x * f * 2.3 + b) + 0.0004 * x * x
+    paddies, levees = bmesh.new(), bmesh.new()
+    lip, bund = 0.35, 0.22                        # the aze: a low earth bank along each paddy's outer edge
+    for i in range(steps):
+        z = top - i * drop
+        _quads(paddies, [[(x, edge(i, x), z) for x in xs], [(x, edge(i + 1, x) - lip, z) for x in xs]])
+        _quads(levees, [[(x, edge(i + 1, x) - lip, z) for x in xs], [(x, edge(i + 1, x) - lip, z + bund) for x in xs],
+                        [(x, edge(i + 1, x), z + bund) for x in xs], [(x, edge(i + 1, x), z - drop) for x in xs]])
+    ob = _obj("terraces", paddies, [kit.mat("snow" if snow else "paddy", rim=False)], smooth=False)
+    walls = _obj("terraces.levees", levees, [kit.mat("snow" if snow else "levee", rim=False)], smooth=False)
+    walls.parent = ob
+    for o in (ob, walls):                         # a hill's worth of ink would be one dark smear
+        o["no_ink"] = True
+    return ob
+
+
+def hasa(kit: Kit, length: float = 6.0, height: float = 2.6, tiers: int = 5, seed: int = 1, **_):
+    """Hasa-gake: a rack of poles hung with rice sheaves drying after the harvest, as Noto still dries its rice:
+    each tier a row of bundles hung over its bar, so the rack reads as straw, not as a fence."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    poles = max(2, int(length / 1.8) + 1)
+    for i in range(poles):
+        cylinder(bm, 0.05, height, Matrix.Translation((-length / 2 + length * i / (poles - 1), 0, height / 2)),
+                 segments=8)
+    rack = _obj("hasa", bm, [kit.mat("wood")], smooth=False)
+    sb = bmesh.new()
+    for t in range(tiers):
+        bar = 0.55 + t * (height - 0.75) / max(1, tiers - 1)
+        x = -length / 2 + 0.1
+        while x < length / 2 - 0.1:
+            hang = rng.uniform(0.34, 0.5)
+            m = (Matrix.Translation((x, rng.uniform(-0.03, 0.03), bar - hang / 2 + 0.04))
+                 @ Matrix.Rotation(rng.uniform(-0.12, 0.12), 4, "Y")
+                 @ Matrix.Diagonal((0.2, rng.uniform(0.26, 0.36), hang, 1)))
+            bmesh.ops.create_cube(sb, size=1.0, matrix=m)
+            x += rng.uniform(0.19, 0.24)
+    sheaves = _obj("hasa.sheaves", sb, [kit.mat("sheaf")], smooth=False)
+    sheaves.parent = rack
+    return rack
+
+
+def farmhouse(kit: Kit, size=(9.0, 6.0, 3.2), lit: int = 1, seed: int = 1, **_):
+    """A Noto farmhouse down the slope: dark timber walls under a steep hipped roof of glazed black tiles, `lit`
+    of its windows warm. Its origin is the middle of its floor; its front faces -Y (the camera)."""
+    rng = random.Random(seed)
+    w, d, h = size
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Translation((0, 0, h / 2)) @ Matrix.Diagonal((w, d, h, 1)))
+    body = _obj("village", bm, [kit.mat("dark_wood", texture="wood")], smooth=False)
+    over, rise, ridge = 0.7, h * 0.95, w * 0.22
+    x0, x1, y0, y1 = -w / 2 - over, w / 2 + over, -d / 2 - over, d / 2 + over
+    rb = bmesh.new()
+    v = [rb.verts.new(c) for c in ((x0, y0, h), (x1, y0, h), (x1, y1, h), (x0, y1, h),
+                                   (-ridge, 0, h + rise), (ridge, 0, h + rise))]
+    for face in ((v[0], v[1], v[5], v[4]), (v[2], v[3], v[4], v[5]), (v[3], v[0], v[4]), (v[1], v[2], v[5]),
+                 (v[0], v[3], v[2], v[1])):
+        rb.faces.new(face)
+    roof = _obj("village.roof", rb, [kit.mat("roof_tile")], smooth=False)
+    roof.parent = body
+    for i in range(max(0, lit)):
+        win = box(f"village.window{i}", (0.9, 0.04, 0.7), [kit.mat("window", emission=2.4)])
+        win.location = (rng.uniform(-w / 2 + 1, w / 2 - 1), -d / 2 - 0.03, h * 0.45)
+        win.parent = body
+        win["no_ink"] = True
+    return body
+
+
+def pine(kit: Kit, height: float = 7.0, lean: float = 14.0, pads: int = 5, seed: int = 1, **_):
+    """A Japanese black pine of the coast: a trunk that leans and bends away from the sea wind, and flat clouds
+    of needles at the ends of its branches."""
+    rng = random.Random(seed)
+    side = rng.choice((-1.0, 1.0))
+    pts = [Vector((0, 0, 0))]
+    for i in range(1, 5):
+        a = math.radians(lean) * (0.5 + 0.3 * i)
+        pts.append(pts[-1] + Vector((side * math.sin(a), rng.uniform(-0.15, 0.15), math.cos(a))) * height / 4)
+    bm = bmesh.new()
+    for i, (a, b) in enumerate(zip(pts, pts[1:])):
+        _between(bm, a, b, 0.07 * height * (1 - i * 0.2) * 0.25, 0.07 * height * (1 - (i + 1) * 0.2) * 0.25)
+    tips = []
+    for _ in range(pads):
+        tips.append(pts[rng.randint(2, 4)] + Vector((rng.uniform(-1, 1) * height * 0.24, rng.uniform(-0.5, 0.5),
+                                                     rng.uniform(-0.1, 0.25) * height * 0.3)))
+        _between(bm, pts[min(4, max(2, rng.randint(2, 4)))], tips[-1], 0.012 * height, 0.006 * height, segments=6)
+    trunk = _obj("pines", bm, [kit.mat("bark")])
+    for k, at in enumerate(tips):                    # each branch ends in a cloud of needles: a few flat lumps
+        r = height * rng.uniform(0.08, 0.12)
+        for j in range(3):
+            pad = sphere(f"pines.pad{k}{j}", r * rng.uniform(0.65, 1.0), [kit.mat("pine")], scale=(1.6, 1.3, 0.55),
+                         segments=12)
+            pad.location = at + Vector((rng.uniform(-1, 1) * r * 0.9, rng.uniform(-0.5, 0.5) * r,
+                                        rng.uniform(-0.15, 0.35) * r))
+            pad.parent = trunk
+    return trunk
+
+
+def ridge(kit: Kit, width: float = 600.0, height: float = 14.0, peaks: int = 9, shade: str = "ridge_far",
+          seed: int = 9, **_):
+    """One layer of the mountains far across the bay: a jagged ridgeline standing across the view (its origin
+    the middle of its foot), tapering into the sea at both ends; a farther layer is paler."""
+    rng = random.Random(seed)
+    p1, p2, p3 = (rng.uniform(0, math.tau) for _ in range(3))
+    n = 200
+    row_top, row_foot = [], []
+    for i in range(n + 1):
+        u = i / n
+        x = -width / 2 + width * u
+        taper = math.sin(math.pi * u) ** 0.6
+        z = height * taper * (0.55 + 0.22 * math.sin(u * math.tau * peaks / 3 + p1)
+                              + 0.16 * abs(math.sin(u * math.tau * peaks + p2))
+                              + 0.07 * math.sin(u * math.tau * peaks * 3.1 + p3))
+        row_top.append((x, 0, max(0.0, z)))
+        row_foot.append((x, 0, -2.0))
+    bm = bmesh.new()
+    _quads(bm, [row_foot, row_top])
+    ob = _obj("ridges", bm, [kit.mat(shade, rim=False)], smooth=False)
+    ob["no_ink"] = True
+    return ob
+
+
+def islet(kit: Kit, size: float = 6.0, seed: int = 4, **_):
+    """A small rock island in the bay, steep-sided and flat-topped (as Mitsukejima stands off the Noto coast),
+    a pine on its top."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1.0)
+    for vert in bm.verts:
+        x, y, z = vert.co
+        jag = 1.0 + rng.uniform(-0.12, 0.12)
+        top = 0.9 if z > 0.55 else 1.0                 # flat-topped
+        vert.co = Vector((x * size * 0.45 * jag, y * size * 0.3 * jag, max(-0.2, z) * size * top))
+    rock = _obj("islet", bm, [kit.mat("rock", texture="stone")], smooth=False)
+    tree = pine(kit, height=size * 0.55, lean=20.0, pads=3, seed=seed + 1)
+    tree.name = "islet.pine"
+    tree.location = (0, 0, size * 0.85)
+    tree.parent = rock
+    return rock
+
+
 BUILDERS = {"mortar": mortar, "mallet": mallet, "rice": rice, "bowl": bowl, "lantern": lantern,
             "cushion": cushion, "tray": tray, "dumplings": dumplings, "pampas": pampas,
-            "floor": floor, "sea": sea, "moon": moon, "eaves": eaves, "hearth": hearth, "shoji": shoji}
+            "floor": floor, "sea": sea, "moon": moon, "eaves": eaves, "hearth": hearth, "shoji": shoji,
+            "terraces": terraces, "hasa": hasa, "farmhouse": farmhouse, "pine": pine, "ridge": ridge,
+            "islet": islet}
 
 
 def build(kit: Kit, spec: dict):

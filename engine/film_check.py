@@ -133,12 +133,21 @@ def _finish_problems(engines: dict) -> list[str]:
             if face:
                 out.append(f"{where}.style: '{face.group(0)}' gives every character the same face (Sayo came out "
                            "with the big eyes meant for Tsumugi); say what each face is like in its who line")
-        for key in ("light", "things"):
+        for key in ("light", "things", "place"):
             if key in fin and not (isinstance(fin[key], dict) and all(isinstance(v, str) for v in fin[key].values())):
                 out.append(f"{where}.{key}: must map names to words")
             elif key in fin:
                 for name, words in fin[key].items():
                     out += _finish_words(f"{where}.{key}.{name}", words)
+        things = fin["things"] if isinstance(fin.get("things"), dict) else {}
+        named = {k.split(".")[0] for k in things} - {"sky"}       # light goes with the sky
+        lights = fin["light"] if isinstance(fin.get("light"), dict) else {}
+        for name, words in lights.items():
+            hit = next((t for t in sorted(named) if re.search(rf"\b{re.escape(t)}s?\b", str(words), re.I)), None)
+            if hit:
+                out.append(f"{where}.light.{name}: '{hit}' names a thing, and a light line is said in every shot of "
+                           "its scene: where the camera sees none, the finish paints one in (the frame's own words "
+                           "name what is there)")
         for key in ("ref_conditioning_scale", "set_conditioning_scale"):
             v = fin.get(key)
             if v is not None and not (_number(v) and 0 < v <= 2):
