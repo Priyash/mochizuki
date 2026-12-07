@@ -26,6 +26,7 @@ DEPTH_PERCENTILES = (0.02, 0.98)
 DEPTH_SAMPLES = 3              # frames sampled (first, middle, last) to fit the depth range
 DEPTH_GRID = (48, 27)          # rays across the frame at each sampled frame
 DEPTH_FLOOR = 0.06             # the farthest surface's grey: the sky (no surface) alone is black
+GUIDE_SAMPLES = 6              # a guide is flat emission: a few samples smooth its edges (the shot's own take 16)
 
 
 def _emission(name: str, rgb) -> bpy.types.Material:
@@ -162,7 +163,11 @@ def render_guides(plan: dict, say) -> None:
     folders = plan["output"]["guides"]
     view = sc.view_settings
     kept = {"world": sc.world, "view": view.view_transform, "look": view.look, "exposure": view.exposure,
-            "gamma": view.gamma}
+            "gamma": view.gamma, "percent": sc.render.resolution_percentage,
+            "samples": getattr(sc.eevee, "taa_render_samples", None)}
+    sc.render.resolution_percentage = 100            # the finish's own size, whatever the shot's frames took
+    if kept["samples"] is not None:
+        sc.eevee.taa_render_samples = min(int(kept["samples"]), GUIDE_SAMPLES)
     dof = [(cam, cam.dof.use_dof) for cam in bpy.data.cameras]
     lights = [o for o in sc.objects if o.type == "LIGHT" and not o.hide_render]
     black_world = bpy.data.worlds.new("guide.world")
@@ -221,6 +226,9 @@ def render_guides(plan: dict, say) -> None:
                     slot.material = mat
     finally:
         sc.world = kept["world"]
+        sc.render.resolution_percentage = kept["percent"]
+        if kept["samples"] is not None:
+            sc.eevee.taa_render_samples = kept["samples"]
         view.view_transform, view.look = kept["view"], kept["look"]
         view.exposure, view.gamma = kept["exposure"], kept["gamma"]
         for cam, use in dof:

@@ -63,6 +63,9 @@ def add_arguments(a: argparse.ArgumentParser) -> None:
                    help="also render the AI finish's guide passes (depth, lines; default both)")
     s.add_argument("--board", action="store_true", help="one frame from the middle of each shot, tiled into "
                                                         "a storyboard sheet (with --chapter)")
+    s.add_argument("--colour-scale", type=float, default=1.0,
+                   help="the shot's own frames at this share of the size (0.1-1), its guides at the whole size: "
+                        "a finish test, whose 3D render is only looked at beside the finish")
     s.add_argument("--character-step", type=int, choices=[1, 2, 3], default=None,
                    help="this render only: characters on ones, twos or threes (default: config "
                         "cgi.character_step); config.json stays as it is")
@@ -312,7 +315,8 @@ def run(p, args) -> int:
             try:
                 results.append(rnd.render_shot(p, sid, preview=args.preview or args.board, frames=frames,
                                                no_render=args.no_render, codec="prores" if args.prores else None,
-                                               size=size, guides=tuple(g for g in args.guides.split(",") if g)))
+                                               size=size, guides=tuple(g for g in args.guides.split(",") if g),
+                                               colour_scale=args.colour_scale))
             except Exception as e:  # noqa: BLE001 - one bad shot must not stop a chapter
                 rnd.log("shot.failed", f"{sid}: {e}", level="error", shot=sid)
                 failed.append(sid)

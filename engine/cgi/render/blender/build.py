@@ -86,7 +86,7 @@ def render_settings(plan: dict) -> None:
     elif sc.render.engine == "CYCLES":
         sc.cycles.samples = int(plan["samples"])
     sc.render.resolution_x, sc.render.resolution_y = plan["resolution"]
-    sc.render.resolution_percentage = 100
+    sc.render.resolution_percentage = round(100 * float(plan.get("colour_scale", 1.0)))   # guides: always 100
     sc.render.fps = int(plan["fps"])
     sc.frame_start, sc.frame_end = plan["frame_range"]
     sc.render.image_settings.file_format = "PNG"
