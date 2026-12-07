@@ -713,10 +713,13 @@ def _hair(kit, lk: dict, head: Head, head_ob, mat, H: float, band: str):
     name = head_ob.name.replace(".head", "")
     centre = Vector((0, 0, 0))
 
-    def lifted(points, base: float, bulge: float):
+    def lifted(points, base: float, bulge: float, ease: int = 0):
+        """Points pushed off the cap; with `ease`, the first `ease` points rise from it (a lock that grows
+        out of the cap, with no ledge where it starts)."""
         n = len(points)
         return [
-            p + (p - centre).normalized() * (base + bulge * math.sin(math.pi * k / (n - 1)))
+            p + (p - centre).normalized() * ((base + bulge * math.sin(math.pi * k / (n - 1)))
+                                             * (min(1.0, k / ease) if ease else 1.0))
             for k, p in enumerate(points)
         ]
 
@@ -728,19 +731,21 @@ def _hair(kit, lk: dict, head: Head, head_ob, mat, H: float, band: str):
         n_b = 7 if band == "child" else 9
         blunt = style == "bob"
         root = (0.21 if band == "child" else 0.17) * H
-        bang_w = ([root * (1 - 0.5 * (k / 7) ** 1.5) * (1 + 0.25 * math.sin(math.pi * k / 7)) for k in range(8)]
+        bang_w = ([root * (0.45 + 0.55 * min(1.0, k / 2)) * (1 - 0.5 * (k / 7) ** 1.5)
+                   * (1 + 0.25 * math.sin(math.pi * k / 7)) for k in range(8)]
                   if blunt else _taper(8, root, 0.3))
         for i in range(n_b):
             t = i / (n_b - 1) * 2 - 1
             ang0 = t * 0.85
             tip_ang = t * 0.74 if blunt else t * 0.72 + 0.07 * (1 if i % 2 else -1) * (1 - abs(t))
-            z0 = 0.78 * head.rz
-            z1 = brow_z + ((0.01 + 0.035 * abs(t) ** 1.6) if blunt else
+            z0 = (0.95 if blunt else 0.78) * head.rz            # a bob's fringe is combed from the crown: no root
+            z1 = brow_z + ((0.01 + 0.035 * abs(t) ** 1.6) if blunt else   # line shows across her head
                            (0.005 + 0.07 * abs(t) ** 1.6 + (0.0 if i % 2 else 0.025))) * H
             pts = [
                 head.around(_lerp(ang0, tip_ang, s), _lerp(z0, z1, s), scale=cap_s) for s in [k / 7 for k in range(8)]
             ]
-            lock(f"{name}.bang{i}", lifted(pts, 0.008 * H, 0.02 * H), bang_w, 0.35, centre, mat, head_ob)
+            lock(f"{name}.bang{i}", lifted(pts, 0.008 * H, 0.02 * H, ease=2 if blunt else 0), bang_w, 0.35, centre,
+                 mat, head_ob)
     else:
         # combed back from the forehead over the crown to the bun: narrow strands, so the gaps between
         # them read as combed hair rather than a cap
@@ -787,7 +792,7 @@ def _hair(kit, lk: dict, head: Head, head_ob, mat, H: float, band: str):
         # runs on from the cap's without a ledge where they start
         top = (0.8 if bob else 0.45) * head.rz
         along = [k / 13 for k in range(14)] if bob else [k / 9 for k in range(10)]
-        widths = ([0.3 * H * (0.5 + 0.5 * min(1.0, s / 0.45)) * (1 - max(0.0, (s - 0.72) / 0.28) ** 1.6)
+        widths = ([0.3 * H * (0.35 + 0.65 * min(1.0, s / 0.45)) * (1 - max(0.0, (s - 0.72) / 0.28) ** 1.6)
                    for s in along] if bob else _taper(10, 0.3 * H, 0.15))
         for i in range(count):
             ang = math.radians(_lerp(lo, hi, i / (count - 1)))
@@ -804,7 +809,7 @@ def _hair(kit, lk: dict, head: Head, head_ob, mat, H: float, band: str):
                 pts.append(p)
             lock(
                 f"{name}.back{i}",
-                lifted(pts, (0.002 if bob else 0.006) * H, 0.015 * H),
+                lifted(pts, (0.002 if bob else 0.006) * H, 0.015 * H, ease=3 if bob else 0),
                 widths,
                 0.32,
                 centre,

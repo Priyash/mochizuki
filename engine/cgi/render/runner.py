@@ -186,6 +186,11 @@ def render_shot(p, shot_id: str, preview: bool = False, frames: tuple[int, int] 
                              enc["crf"], "libx264"))
     if made:
         result["guides"] = made
+        looked = next((e["seen"] for e in events if e.get("event") == "guide.seen" and e.get("seen")), None)
+        if looked:                                 # what the camera sees: the finish's prompt names only that
+            out = clip.with_suffix(".seen.json")
+            out.write_text(json.dumps(looked, indent=1), encoding="utf-8")
+            result["seen"] = str(out)
     secs = time.time() - t0
     per = [e.get("seconds", 0) for e in events if e.get("event") == "render.frame"]
     result.update({"clip": str(clip), "frames": last - first + 1, "seconds": round(secs, 1),
