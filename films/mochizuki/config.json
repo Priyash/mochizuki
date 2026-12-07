@@ -361,7 +361,7 @@
       }
     },
     "ai_finish_720": {
-      "_note": "The AI finish at 720p, for the whole film: Wan2.1 VACE 14B with the lightx2v step and CFG distillation (4 steps, no CFG), as a GGUF. Lists only what it changes from ai_finish. On a 16 GB T4 the model waits in the machine's memory and goes to the GPU a block at a time (offload: group): at 720p the activations alone take most of the card. UniPC at 4 steps with flow_shift 5 samples at the distillation's own steps; solver_order 1 without the corrector makes each a plain Euler step, as it was trained. max_gb caps the GGUF by the machine's memory (Kaggle: about 30 GB). At the film's 24 fps (7 Dec), measured on 1-05: 76 GPU seconds per output second on an A100, 290 on an L4; 900 is the T4's guess of 600 at 16 fps, scaled.",
+      "_note": "The AI finish at 720p, for the whole film: Wan2.1 VACE 14B with the lightx2v step and CFG distillation (4 steps, no CFG), as a GGUF. Lists only what it changes from ai_finish. On a 16 GB T4 the model waits in the machine's memory and goes to the GPU a block at a time (offload: group): at 720p the activations alone take most of the card. UniPC at 4 steps with flow_shift 5 samples at the distillation's own steps; solver_order 1 without the corrector makes each a plain Euler step, as it was trained. max_gb caps the GGUF by the machine's memory (Kaggle: about 30 GB). At the film's 24 fps (7 Dec), measured on 1-05: 76 GPU seconds per output second on an A100, 290 on an L4; 900 is the T4's guess of 600 at 16 fps, scaled. conditioning_scale 0.55 (tested on 1-05, 7 Dec): at 1.0 the 3D hair's smooth shell became a white cap, at 0.7 a cloth hood; at 0.55 the sheets' faces and hair come through and the 3D still sets the pose, the framing and the motion.",
       "model": "Wan-AI/Wan2.1-VACE-14B-diffusers",
       "transformer_gguf": {
         "repo": "QuantStack/Wan2.1_T2V_14B_LightX2V_StepCfgDistill_VACE-GGUF",
@@ -379,6 +379,7 @@
       "height": 720,
       "steps": 4,
       "guidance_scale": 1.0,
+      "conditioning_scale": 0.55,
       "flow_shift": 5.0,
       "scheduler_args": {
         "solver_order": 1,
