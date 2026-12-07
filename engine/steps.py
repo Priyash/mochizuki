@@ -467,9 +467,10 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:
     light = (cfg.get("light") or {}).get(p.scene_of(s)[0] or "", "")
     shown = {n.split("_")[0] for n in names if n in who}
     frame = in_frame(p, s, cfg, seen, shown)
-    turned = seen.get("facing") if isinstance(seen.get("facing"), dict) else {}
+    facing = seen.get("facing")
+    turned: dict[str, str] = facing if isinstance(facing, dict) else {}
     ways = {"back": "is seen from behind", "side": "is seen in profile"}
-    turns = " ".join(f"{n.title()} {ways[turned[n]]}." for n in sorted(shown) if turned.get(n) in ways)
+    turns = " ".join(f"{n.title()} {ways[w]}." for n in sorted(shown) if (w := turned.get(n, "")) in ways)
     return "\n".join(x for x in ((cfg.get("style") or "").strip(), light, shot, frame, turns, people) if x)
 
 
