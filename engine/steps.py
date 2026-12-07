@@ -435,8 +435,8 @@ def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
     people. Someone seen from behind gets no still: the who line says how she looks."""
     crops = cfg.get("crops") or {}
     words = s.shot.lower()
-    seen = guide_seen(p, s.id)
-    facing = seen.get("facing") if isinstance(seen.get("facing"), dict) else {}
+    way = guide_seen(p, s.id).get("facing")
+    facing: dict = way if isinstance(way, dict) else {}
     views = []
     for r in finish_subjects(p, s):
         boxes = sheet_views(crops.get(r.stem), words, facing.get(r.stem.split("_")[0].lower()))

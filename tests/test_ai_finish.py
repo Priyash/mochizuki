@@ -307,8 +307,8 @@ def test_a_sheet_shows_each_character_the_way_the_camera_sees_her(tmp_path):
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.3, "sayo": 0.1, "tsumugi": 0.05,
                                                        "facing": {"sayo": "front", "tsumugi": "back"}}))
     refs = steps.finish_refs(proj, s, cfg)
-    assert refs == [steps.crop_ref(proj, proj.ref_path("sayo"), cfg["crops"]["sayo"][0]["box"]),   # her face alone,
-                    steps.crop_ref(proj, proj.ref_path("bowl_ch1"), cfg["crops"]["bowl_ch1"])]     # and the bowl: just it
+    assert refs == [steps.crop_ref(proj, proj.ref_path("sayo"), cfg["crops"]["sayo"][0]["box"]),   # her front,
+                    steps.crop_ref(proj, proj.ref_path("bowl_ch1"), cfg["crops"]["bowl_ch1"])]     # the bowl alone
     prompt = steps.finish_prompt(proj, s, cfg, refs)
     assert cfg["who"]["tsumugi_ch1"] in prompt and "Tsumugi is seen from behind." in prompt   # still said
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.3, "sayo": 0.1, "tsumugi": 0.05,
