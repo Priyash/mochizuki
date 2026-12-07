@@ -185,6 +185,39 @@ def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str]
         and not s.get("problems") else 3
 
 
+def gpu_status(p: Project, args) -> int:
+    """`gpu-status`: what the GPUs are doing, changing nothing (no VM opened or stopped, no notebook pushed)."""
+    import re  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    out: dict[str, Any] = {}
+    if args.colab:
+        from .providers import colab as cb  # noqa: PLC0415
+        cli = cb.ColabCLI()
+        code, use = cli.run(["usage"], timeout=120)
+        vms = cli.assignments()
+        out["colab"] = {
+            "balance": (m.group(1) if (m := re.search(r"Current balance:\s*([\d.]+)", use)) else None),
+            "usage_rate_per_hour": (m.group(1) if (m := re.search(r"Usage rate:\s*([\d.]+)", use)) else None),
+            "vms": [v.get("accelerator") for v in vms] if vms is not None else "could not list the account's VMs",
+            "running_gpu": [v["accelerator"] for v in vms or [] if str(v.get("accelerator", "")).upper()
+                            not in ("", "NONE", "CPU")]}
+    if args.kaggle:
+        from .providers.kaggle import finish_test as ft  # noqa: PLC0415
+
+        def run(cmd: list[str]) -> str:
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+                return (r.stdout + r.stderr).strip()[-1500:]
+            except (OSError, subprocess.TimeoutExpired) as e:
+                return f"failed: {e}"
+        out["kaggle"] = {"finish_test": run(["kaggle", "kernels", "status", ft.notebook_ref(p)]),
+                         "worker": run(["kaggle", "kernels", "status", providers.KaggleProvider().refs(p)[1]]),
+                         "mine": run(["kaggle", "kernels", "list", "--mine", "--sort-by", "dateRun"]),
+                         "quota": run(["kaggle", "quota"])}
+    print(json.dumps(out, indent=1, default=str))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="engine")
     ap.add_argument("--film", help="the film's folder (default: $FILM, else the only film in films/)")
@@ -214,6 +247,10 @@ def main(argv=None) -> int:
     a = sub.add_parser("colab-test", help="one reference still on a Colab VM, outside the ledger")
     a.add_argument("--out", default="colab-test")
     sub.add_parser("colab-gpus", help="which Colab GPUs this account gets now, and their units per hour")
+    a = sub.add_parser("gpu-status", help="a look at the GPUs, changing nothing: whether a Colab VM runs now (and "
+                                          "on what), the finish test's Kaggle notebook and the Kaggle GPU quota")
+    a.add_argument("--colab", action="store_true")
+    a.add_argument("--kaggle", action="store_true")
     a = sub.add_parser("colab-smoke", help="the Colab round trip on a free CPU VM: no GPU, no units")
     a.add_argument("--work", default="colab-smoke")
     a = sub.add_parser("colab-sweep", help="stop any Colab GPU VM left running (the colab-run workflow's last step)")
@@ -372,6 +409,8 @@ def main(argv=None) -> int:
     if args.cmd == "cgi":
         from .cgi import cli as cgi_cli  # noqa: PLC0415
         return cgi_cli.run(p, args)
+    if args.cmd == "gpu-status":
+        return gpu_status(p, args)
     if args.cmd in ("colab-runner", "colab-test", "colab-smoke", "colab-gpus", "colab-sweep"):
         from .log import set_file  # noqa: PLC0415
         from .providers import colab as cb  # noqa: PLC0415
