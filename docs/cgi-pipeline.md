@@ -62,7 +62,7 @@ assets, to read human performances, and later to add a painterly finish to hero 
 | Restraint | acting sheet | Held-in feeling is played the anime way: the mouth and brows move less, the eyes do more (wet eyes, bigger highlights, more blinks). Sayo's lines in 1-11 and 1-24 are written like this. |
 | Eyes and blinks | `timing.blinks` | A blink lands on each change of thought. Slow blinks come with tenderness and awe, more blinks with fear or held-in tears. |
 | Gaze and eyelines | `plan.gaze_curves` | The eyes lead and the head follows. Someone off screen can still be looked at from their mark, so eyelines match across cuts. |
-| Timing | `timing` | Pose to pose, with key poses found by Ramer–Douglas–Peucker. Characters move on twos, fast moves on ones, and the pose is held for three frames where a hit lands. |
+| Timing | `timing` | Pose to pose, with key poses found by Ramer–Douglas–Peucker. Characters move on twos by default (`cgi.character_step`; this film moves them on ones, as a 3D CGI feature does), fast moves on ones, and the pose is held for three frames where a hit lands. |
 | Camera | `layout` | Framing is fixed in metres of subject, so a CU is a CU at any lens. Emotional close-ups push in. Two-shots favour the first character named. A prop in front of a face is cheated out of the shot, as a camera crew would. |
 | Light | `style_bible/lights.json` | Every scene has its own rig. The toon shader keeps the colour of the light, so the lantern reads warm and the moon reads cool on the same face. |
 | Arc | `style_bible/arc.json` | The chapter's intended feeling over time. Every shot is measured against it, and a drafted shot with no feeling of its own plays it. |
