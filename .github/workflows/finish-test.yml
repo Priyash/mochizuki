@@ -161,7 +161,8 @@ jobs:
           export BLENDER="$(which python)"
           step=""
           if [ -n "$CHARACTER_STEP" ]; then step="--character-step $CHARACTER_STEP"; fi
-          python -m engine cgi render "$SHOT" --size "$SIZE" --guides "${{ inputs.controls }}" $step
+          # the guides at the finish's size; the shot's own frames, only looked at beside the finish, at half
+          python -m engine cgi render "$SHOT" --size "$SIZE" --guides "${{ inputs.controls }}" --colour-scale 0.5 $step
           ls -la "$CGI/$SHOT"
       - name: Keep the render for the next test now, not when this one ends (a test may wait hours on its GPU)
         if: steps.render-cache.outputs.cache-hit != 'true' && inputs.collect == '' && inputs.resume == ''

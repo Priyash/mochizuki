@@ -142,7 +142,7 @@ def mux_audio(clip: Path, wav: Path, offset_s: float = 0.0) -> Path:
 def render_shot(p, shot_id: str, preview: bool = False, frames: tuple[int, int] | None = None,
                 no_render: bool = False, codec: str | None = None, timeout: float = 6 * 3600,
                 size: tuple[int, int] | None = None, guides: tuple[str, ...] = (),
-                language: str | None = None) -> dict:
+                language: str | None = None, colour_scale: float = 1.0) -> dict:
     """Build and render one shot; with `guides`, also its guide passes for the AI finish, each encoded
     beside the shot's clip as <clip>.<guide>.mp4 (1-05.depth.mp4). With `language`, a dub: that
     language's lips and voice, in <shot>.<language>.mp4 (1-11.ja.mp4)."""
@@ -152,7 +152,8 @@ def render_shot(p, shot_id: str, preview: bool = False, frames: tuple[int, int] 
         raise RuntimeError("Blender was not found: install Blender 5.x from blender.org (or set config "
                            "cgi.blender / the BLENDER environment variable)")
     t0 = time.time()
-    plan = planner.build(p, shot_id, preview=preview, frames_only=frames, size=size, guides=guides, language=language)
+    plan = planner.build(p, shot_id, preview=preview, frames_only=frames, size=size, guides=guides, language=language,
+                         colour_scale=colour_scale)
     plan_file = planner.write(plan)
     who = {c["name"]: ("model" if c["model"] else ("lantern" if c.get("procedural") else "stand-in"))
            for c in plan["characters"]}

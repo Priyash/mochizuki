@@ -496,9 +496,14 @@ def cheat_props(props: dict, cam: dict, d, chars: dict | None = None) -> list[st
 
 # ---------------------------------------------------------------- the plan
 def build(p, shot_id: str, preview: bool = False, frames_only: tuple[int, int] | None = None,
-          size: tuple[int, int] | None = None, guides: tuple[str, ...] = (), language: str | None = None) -> dict:
+          size: tuple[int, int] | None = None, guides: tuple[str, ...] = (), language: str | None = None,
+          colour_scale: float = 1.0) -> dict:
     """One shot's plan. `language`: whose lips and voice it renders (default: the dialogue's primary
-    language); another language is a dub, whose frames and clip carry its code (1-11.ja.mp4)."""
+    language); another language is a dub, whose frames and clip carry its code (1-11.ja.mp4).
+    `colour_scale`: the shot's own frames at that share of the size, its guides at the whole size (a
+    finish test, whose 3D render is only looked at beside the finish)."""
+    if not 0.1 <= colour_scale <= 1.0:
+        raise ValueError(f"colour_scale must be between 0.1 and 1, not {colour_scale}")
     unknown = set(guides) - set(GUIDES)
     if unknown:
         raise ValueError(f"no guide pass called {', '.join(sorted(unknown))}; there are {', '.join(GUIDES)}")
@@ -544,8 +549,8 @@ def build(p, shot_id: str, preview: bool = False, frames_only: tuple[int, int] |
     return {
         "version": 1, "shot": shot_id, "chapter": s.chapter, "scene": d.scene, "description": s.shot,
         "status": d.status, "fps": fps, "frames": frames, "frame_range": [first, last],
-        "resolution": res, "engine": cfg["engine"],
-        "samples": cfg["preview_samples"] if preview else cfg["samples"],
+        "resolution": res, "colour_scale": colour_scale, "engine": cfg["engine"],
+        "samples": cfg["preview_samples"] if preview or colour_scale < 1 else cfg["samples"],   # a look, not a take
         "outline_px": cfg["outline_px"], "blackout": d.blackout,
         "rig": rig, "pieces": pieces, "props": list(props.values()), "characters": list(chars.values()),
         "camera": cam, "timing": d.timing, "notes": d.notes, "cheated_out": hidden,
