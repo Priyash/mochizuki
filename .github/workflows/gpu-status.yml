@@ -1,0 +1,37 @@
+# A look at the GPUs, changing nothing (Actions > gpu-status > Run workflow): whether a Colab VM is
+# running now (its accelerator and the account's usage rate) and Kaggle's side (the finish test's
+# notebook, the film's worker, the account's GPU quota). It opens, stops and deletes nothing, so it
+# runs beside a race or a Colab batch (no concurrency group) without touching their VMs.
+name: gpu-status
+on:
+  workflow_dispatch:
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q google-colab-cli "kaggle>=1.7" six
+      - name: Colab
+        env:
+          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
+          COLAB_AUTH: adc
+        run: |
+          set +e
+          if [ -z "$COLAB_ADC_JSON" ]; then echo "Colab is not set up (secret COLAB_ADC_JSON)"; exit 0; fi
+          mkdir -p "$HOME/.config/gcloud"
+          printf '%s' "$COLAB_ADC_JSON" > "$HOME/.config/gcloud/application_default_credentials.json"
+          chmod 600 "$HOME/.config/gcloud/application_default_credentials.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$HOME/.config/gcloud/application_default_credentials.json"
+          python -m engine gpu-status --colab
+          rm -f "$GOOGLE_APPLICATION_CREDENTIALS"
+      - name: Kaggle
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          set +e
+          python -m engine gpu-status --kaggle

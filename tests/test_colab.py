@@ -518,3 +518,26 @@ def test_a_finish_test_on_colab_with_too_few_units_for_its_cap_never_opens_a_vm(
     rj, why = cb.run_inputs(cli, cb.settings(proj), data, "ft-x", tmp_path / "w", [], 150)
     assert rj is None and "does not cover 150 min" in why
     assert not [c for c in cli.calls if c[0] == "new"]
+
+
+def test_gpu_status_looks_and_changes_nothing(monkeypatch, capsys):
+    from engine import __main__ as cli
+    from engine.providers import colab as cb
+    calls = []
+
+    class Colab:
+        def run(self, args, timeout=0):
+            calls.append(args)
+            return 0, "Signed in as someone@example.com\nCurrent balance: 87.5 compute units\nUsage rate: 2.73/hr"
+
+        def assignments(self):
+            return [{"endpoint": "gpu-l4-xyz", "accelerator": "L4"}, {"endpoint": "cpu-1", "accelerator": "NONE"}]
+
+        def unassign(self, endpoint):                    # never called: the status stops nothing
+            raise AssertionError("gpu-status stopped a VM")
+    monkeypatch.setattr(cb, "ColabCLI", Colab)
+    assert cli.main(["gpu-status", "--colab"]) == 0
+    out = capsys.readouterr().out
+    r = json.loads(out)["colab"]
+    assert r == {"balance": "87.5", "usage_rate_per_hour": "2.73", "vms": ["L4", "NONE"], "running_gpu": ["L4"]}
+    assert calls == [["usage"]] and "example.com" not in out and "gpu-l4-xyz" not in out
