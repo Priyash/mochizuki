@@ -158,7 +158,9 @@ def made_up(fin_rgb, guide, people=None, estimate: Callable | None = None) -> di
     n = len(fin_rgb)
     picks = sorted({int(round(i)) for i in np.linspace(0, n - 1, min(SAMPLES, n))})
     est = (estimate or depth_anything())([fin_rgb[i] for i in picks])
-    shares, masks, levels = [], [], []
+    shares: list[float] = []
+    masks: list = []
+    levels: list[dict[str, Any] | None] = []
     for i, e in zip(picks, est):
         g = guide[i].astype("float32") / 255.0
         open_, solid = g <= OPEN, g > OPEN
