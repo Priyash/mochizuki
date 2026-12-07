@@ -7,6 +7,7 @@ relies on is checked; anything else in the config is the film's own business.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,14 @@ VIDEO_ENGINE_KEYS = ("model", "width", "height", "fps", "max_frames")
 PROVIDER_SECTIONS = ("kaggle", "colab", "mac")
 CHAPTER_TABLES = ("model", "height_m", "look")      # cgi.characters.<name>: tables keyed by chapter
 GPU_STAGES = frozenset(g.stage for g in CATALOG.values() if g.built and GPU in g.runs_on)
+# Words that ask the finish for what the 3D does not show: it paints it in and out of the shot. Given "steaming
+# rice", steam the 3D has none of drifted over the mortar as ghostly shapes; given "autumn", maple leaves blew
+# across her face. The finish's style, light and things name what stands in the frame and how it is lit.
+UNSEEN_WORDS = re.compile(r"\b(steam\w*|smok\w*|mist|misty|fog\w*|haze|falls|falling|fallen|snowfall|snowflakes?|"
+                          r"drift\w*|swirl\w*|floating|blowing|sparks?|embers?|petals?|leaves|rain\w*|ash|ashes|"
+                          r"dust|fireflies|bubbl\w*|autumn|spring|summer|winter)\b", re.I)
+# A face in the style is every character's face: the style says how the film is rendered, each who line who is who.
+FACE_WORDS = re.compile(r"\b(eyes?|faces?|cheeks?|noses?|mouths?|lips?|chins?|jaws?)\b", re.I)
 
 
 class FilmError(EngineError):
@@ -88,6 +97,16 @@ def crop_boxes_ok(v: Any) -> bool:
     return _box(v) or (isinstance(v, list) and bool(v) and all(_view(b) for b in v))
 
 
+def _finish_words(where: str, words: str) -> list[str]:
+    """A finish text that asks for something the 3D does not show (UNSEEN_WORDS)."""
+    hit = UNSEEN_WORDS.search(words)
+    if not hit:
+        return []
+    return [f"{where}: '{hit.group(0)}' asks the finish for what the 3D does not show, and it paints it in and out "
+            "of the shot (given 'steaming rice', ghostly steam over the mortar); name only what stands in the frame, "
+            "and the light"]
+
+
 def _finish_problems(engines: dict) -> list[str]:
     """engines.ai_finish and its variants (ai_finish_720: only what it changes), each as the worker
     will see it (engine_settings)."""
@@ -108,9 +127,22 @@ def _finish_problems(engines: dict) -> list[str]:
             out.append(f"{where}.control: must be one of {', '.join(GUIDES)}")
         if "style" in fin and not isinstance(fin["style"], str):
             out.append(f"{where}.style: must be text")
+        elif "style" in fin:
+            out += _finish_words(f"{where}.style", fin["style"])
+            face = FACE_WORDS.search(fin["style"])
+            if face:
+                out.append(f"{where}.style: '{face.group(0)}' gives every character the same face (Sayo came out "
+                           "with the big eyes meant for Tsumugi); say what each face is like in its who line")
         for key in ("light", "things"):
             if key in fin and not (isinstance(fin[key], dict) and all(isinstance(v, str) for v in fin[key].values())):
                 out.append(f"{where}.{key}: must map names to words")
+            elif key in fin:
+                for name, words in fin[key].items():
+                    out += _finish_words(f"{where}.{key}.{name}", words)
+        for key in ("ref_conditioning_scale", "set_conditioning_scale"):
+            v = fin.get(key)
+            if v is not None and not (_number(v) and 0 < v <= 2):
+                out.append(f"{where}.{key}: must be null (as conditioning_scale) or a number above 0, at most 2")
         for key in ("crops", "who"):
             if key in fin and not isinstance(fin[key], dict):
                 out.append(f"{where}.{key}: must map reference still names to values")

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..audio import dialogue
-from ..generators import GUIDES, seed_for
+from ..generators import GUIDES, MASKS, seed_for
 from ..project import SETS_FILE
 from .acting import direction as dirn
 from .acting import retarget, timing
@@ -543,6 +543,7 @@ def build(p, shot_id: str, preview: bool = False, frames_only: tuple[int, int] |
         if d.camera.framing in ("ECU", "CU", "MCU") and cam["subject"] == c["name"]:
             follow_head(cam, c)
     tag = "preview" if preview else "final"
+    passes = [*guides, *MASKS] if guides else []       # a guide brings the people's masks: the finish holds the set
     dub_tag = f"-{language}" if dub else ""            # a dub's frames and guides: frames-preview-640x360-ja
     dub_suffix = f".{language}" if dub else ""         # its clip, plan and scene: 1-11.ja.mp4
     first, last = frames_only or (1, frames)
@@ -559,8 +560,8 @@ def build(p, shot_id: str, preview: bool = False, frames_only: tuple[int, int] |
         "output": {"dir": str(shot_dir), "frames": str(shot_dir / f"frames-{tag}-{res[0]}x{res[1]}{dub_tag}"),
                    "clip_suffix": dub_suffix,
                    "blend": str(shot_dir / f"{shot_id}{dub_suffix}.blend"),
-                   "guides": {g: str(shot_dir / f"guide-{tag}-{res[0]}x{res[1]}{dub_tag}-{g}") for g in guides}},
-        "guides": list(guides),
+                   "guides": {g: str(shot_dir / f"guide-{tag}-{res[0]}x{res[1]}{dub_tag}-{g}") for g in passes}},
+        "guides": passes,
     }
 
 

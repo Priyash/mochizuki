@@ -111,6 +111,40 @@ def test_a_sheet_may_be_cut_to_several_views():
         crops["tsumugi_ch1"] = bad
         assert any("ai_finish.crops.tsumugi_ch1" in x for x in film_check.config_problems(cfg)), bad
 
+
+def test_the_finish_is_never_asked_for_what_the_3d_does_not_show():
+    """Given 'steaming rice', ghostly steam drifted over the mortar; given 'autumn', leaves blew across her face;
+    given 'large expressive eyes' in the style, Sayo had a child's eyes instead of her sheet's lined face."""
+    for key, name, words in (("things", "rice", "steaming rice in the mortar"),
+                             ("light", "1B", "Blue winter dusk: cold blue light."),
+                             ("light", "1A", "Moonlight, ash falling."),
+                             ("things", "pampas", "pampas grass, petals drifting")):
+        cfg = _cfg()
+        cfg["engines"]["ai_finish"][key][name] = words
+        assert any(f"ai_finish.{key}.{name}:" in x and "does not show" in x
+                   for x in film_check.config_problems(cfg)), words
+    cfg = _cfg()
+    fin = cfg["engines"]["ai_finish"]
+    fin["style"] = fin["style"].replace("stylised 3D characters", "stylised 3D characters with large expressive eyes")
+    assert any("ai_finish.style: 'eyes' gives every character the same face" in x
+               for x in film_check.config_problems(cfg))
+    fin["style"] = _cfg()["engines"]["ai_finish"]["style"]
+    fin["things"]["floor.snow"], fin["things"]["dumplings"] = "snow on the ground", "a dusty stand"   # it stands
+    fin["light"]["5B"] = "Night on the Moon: a black sky full of stars."                        # there
+    assert not film_check.config_problems(cfg)
+
+
+def test_the_sheets_own_strength_is_null_or_a_number():
+    cfg = _cfg()
+    fin = cfg["engines"]["ai_finish"]
+    assert "ref_conditioning_scale" in fin and fin["ref_conditioning_scale"] is None   # as the guide: a test sets it
+    for good in (None, 0.55, 1, 1.5):
+        fin["ref_conditioning_scale"] = good
+        assert not film_check.config_problems(cfg), good
+    for bad in (0, -1, 2.5, "1.0", True):
+        fin["ref_conditioning_scale"] = bad
+        assert any("ai_finish.ref_conditioning_scale" in x for x in film_check.config_problems(cfg)), bad
+
 def test_a_character_table_must_be_keyed_by_chapter():
     cfg = _cfg()
     cfg["cgi"]["characters"]["sayo"]["height_m"] = {"one": 1.45}

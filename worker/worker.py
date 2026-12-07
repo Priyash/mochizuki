@@ -863,8 +863,10 @@ FINISH_OVERLAP = 5   # frames a chained finish clip takes from the one before: a
 
 class WanFinish:
     """The AI finish: repaints a shot's 3D render in the look of its reference stills, guided by the
-    render's depth or lines (Wan VACE, video-to-video). The guide keeps the camera, staging, timing and
-    lip sync exactly; the reference stills give faces, costumes and painting.
+    render's depth or lines (Wan VACE, video-to-video). The guide keeps the camera, staging and timing (not the
+    lips: neither guide carries the mouth's shapes); the reference stills give faces, costumes and painting.
+    With the people pass, the guide holds the set at set_conditioning_scale and the people at
+    conditioning_scale, and the stills have ref_conditioning_scale (vace_scale).
 
     A model too big for the GPU (the 14B on a 16 GB T4) comes as a GGUF (transformer_gguf), the first of
     `repo` and `fallback_repos` that has one. Where it goes:
@@ -950,16 +952,26 @@ class WanFinish:
         w, h, fps = c["width"], c["height"], c["fps"]
         ov = FINISH_OVERLAP
         segs = wan_segments(job["seconds"], fps, c["max_frames"], overlap=ov)
-        guide = guide_frames(inputs / job["control"], sum(segs) - (len(segs) - 1) * ov, w, h, fps)
+        total = sum(segs) - (len(segs) - 1) * ov
+        guide = guide_frames(inputs / job["control"], total, w, h, fps)
         refs = [letterbox(inputs / r, w, h) for r in job.get("refs", [])[: int(c.get("max_refs", 2))]]
         steps = int(c.get("steps", 30))
+        held = {"guide": c.get("conditioning_scale", 1.0), "sheets": c.get("ref_conditioning_scale"),
+                "setting": c.get("set_conditioning_scale")}
+        people = None
+        if held["setting"] is not None and job.get("people"):     # the set held apart from the people: their masks
+            people = people_masks(inputs / job["people"], total, w, h, fps)
+        elif held["setting"] is not None:
+            log(f"{job['key']}: no people pass with this render, so the 3D holds the set as it holds the people "
+                f"({held['guide']}); render it again with its guides for set_conditioning_scale to tell them apart")
         ck = None
         if self.resumable and RESUME_DIR is not None:
             fingerprint = hashlib.sha1(json.dumps([c["model"], steps, w, h, fps, segs, c.get("guidance_scale", 5.0),
-                                                   c.get("flow_shift"), c.get("scheduler"), seed_for(job["key"])],
+                                                   c.get("flow_shift"), c.get("scheduler"), seed_for(job["key"]),
+                                                   held, bool(people)],
                                                   sort_keys=True).encode()).hexdigest()[:16]
             ck = Checkpoint(RESUME_DIR, job["key"], fingerprint)
-        clips, start, prev = [], 0, None
+        clips, start, prev, heads = [], 0, None, []
         keep, paint = _plain(w, h, 0), _plain(w, h, 255)           # VACE's mask: black is kept, white painted
         for n, frames in enumerate(segs):
             video = ck.segment(n) if ck is not None else None     # a clip an earlier session finished
@@ -974,7 +986,9 @@ class WanFinish:
                           "negative_prompt_embeds": self.embeds[self.negative].to(dev),
                           "height": h, "width": w, "num_frames": frames, "num_inference_steps": steps,
                           "guidance_scale": c.get("guidance_scale", 5.0),
-                          "conditioning_scale": c.get("conditioning_scale", 1.0),
+                          "conditioning_scale": vace_scale(self.pipe, frames, len(refs), w, h, held["guide"],
+                                                           held["sheets"], held["setting"],
+                                                           people[start:start + frames] if people else None),
                           "generator": torch.Generator("cpu").manual_seed(seed_for(job["key"]) + n),
                           "output_type": "np"}
                 with torch.inference_mode():
@@ -986,13 +1000,22 @@ class WanFinish:
                     video = match_colour(video, video[:ov], prev[-ov:])   # a chained clip drifts a little warmer
                 if ck is not None:
                     ck.save_segment(n, video)
+            if prev is not None:         # the frames it kept, as it painted them, and where they are in the shot
+                heads.append((start, video[:ov]))
             clips.append(video if n == 0 else video[ov:])
             prev = video
             start += frames - ov
         full = np.concatenate(clips, axis=0)
+        for at, painted in heads:        # kept frames come back near what they were given, not equal: a cut on one
+            full[at:at + ov] = crossfade(full[at:at + ov], painted)   # frame still showed (20x a frame's change)
         write_video(full, out, fps, crf=c.get("crf", 10))
         info = {"frames": int(full.shape[0]), "segments": segs, "fps": fps, "width": w, "height": h,
                 "seed": seed_for(job["key"]), "refs": len(refs)}
+        if refs and held["sheets"] is not None:
+            info["ref_conditioning_scale"] = float(held["sheets"])
+        if people:
+            info["set_conditioning_scale"] = float(held["setting"])
+            info["people_share"] = round(float(np.mean([m.mean() for m in people])), 3)
         if ck is not None:
             secs = [float(x) for x in ck.state().get("step_seconds") or []]
             info["step_seconds"] = round(sum(secs) / len(secs), 1) if secs else None
@@ -1003,6 +1026,91 @@ class WanFinish:
 def _image(arr):
     from PIL import Image  # noqa: PLC0415
     return Image.fromarray(arr)
+
+
+def vace_scale(pipe, frames: int, refs: int, w: int, h: int, guide: float, sheets: float | None = None,
+               setting: float | None = None, people: list | None = None):
+    """VACE's conditioning scale for one clip of `frames` frames with `refs` reference stills.
+
+        guide    the 3D's hold on the people (and on everything, while `setting` is None or there is no mask)
+        setting  its hold on everything else the camera sees: the set, the props, the sky
+        sheets   the reference stills' strength (None: as `guide`)
+        people   the clip's frames' masks of the people, h x w booleans (the guides' people pass)
+
+    One number while they are all the same. Else a tensor, one scale per token: a soft guide on the people leaves
+    room for hair the 3D only roughs out (at 1.0 a bob's smooth shell came out a white cap), a firm one on the set
+    keeps the finish to what the 3D built (held at 0.55 everywhere, it put a railing, blinds and a house where the
+    3D has open sky and sea), and the sheets keep their faces and clothes. The pipeline takes a tensor whose first
+    size is the VACE layers; the transformer multiplies each layer's hints, [batch, tokens, dim], by [tokens, 1]."""
+    g = float(guide)
+    s = g if sheets is None or not refs else float(sheets)
+    st = g if setting is None or people is None else float(setting)
+    if s == g and st == g:
+        return guide
+    return vace_scale_tokens(pipe, frames, refs, w, h, g, s, st, people if st != g else None)
+
+
+def vace_scale_tokens(pipe, frames: int, refs: int, w: int, h: int, guide: float, sheets: float,
+                      setting: float | None = None, people: list | None = None):
+    """vace_scale's tensor, [VACE layers, tokens, 1]. The sequence follows the pipeline: the stills first, a latent
+    frame each, then the clip's frames (rounded to 4k + 1 as it rounds them) a latent frame per 4 after the first,
+    each (h / 8 / 2) x (w / 8 / 2) patches, row by row. With `people`, a token of the clip is the people's when
+    any of its pixels is theirs in any of its frames, and the next token round it too (the model mixes a few
+    pixels across a token's edge); `setting` from the token after that, and halfway between in it."""
+    import numpy as np  # noqa: PLC0415
+    import torch  # noqa: PLC0415
+    tc = pipe.transformer.config
+    pt, ph, pw = tc.patch_size
+    if pt != 1:
+        raise ValueError(f"a scale per token needs a patch of one frame in time, not {pt}")
+    tf, sp = pipe.vae_scale_factor_temporal, pipe.vae_scale_factor_spatial
+    n = frames if frames % tf == 1 else frames // tf * tf + 1
+    lat, gh, gw = (n - 1) // tf + 1, h // sp // ph, w // sp // pw
+    clip = np.full((lat, gh, gw), guide, dtype="float32")
+    if people is not None and setting is not None:
+        theirs = people_tokens(people, n, tf, gh, gw)
+        near, edge = _grown(theirs, 1), _grown(theirs, 2)
+        clip = np.where(near, guide, np.where(edge, (guide + setting) / 2, setting)).astype("float32")
+    seq = np.concatenate([np.full(refs * gh * gw, sheets, dtype="float32"), clip.reshape(-1)])
+    return torch.from_numpy(np.ascontiguousarray(np.broadcast_to(seq, (len(tc.vace_layers), seq.size)))).unsqueeze(-1)
+
+
+def people_tokens(masks: list, n: int, tf: int, gh: int, gw: int):
+    """The latent tokens the people are in: [latent frames, gh, gw] booleans from `n` frames' h x w masks (the
+    last repeated if there are fewer). The first frame is a latent frame alone, then every `tf` frames are one."""
+    import numpy as np  # noqa: PLC0415
+    m = np.stack([np.asarray(x, dtype=bool) for x in (list(masks) + [masks[-1]] * n)[:n]])
+    bh, bw = m.shape[1] // gh, m.shape[2] // gw
+    cells = m[:, : gh * bh, : gw * bw].reshape(n, gh, bh, gw, bw).any(axis=(2, 4))
+    groups = [cells[:1]] + [cells[1 + k * tf: 1 + (k + 1) * tf] for k in range((n - 1) // tf)]
+    return np.stack([gr.any(axis=0) for gr in groups])
+
+
+def _grown(cells, r: int):
+    """`cells` ([frames, rows, cols] booleans) with each true cell's neighbours within `r` cells made true too."""
+    import numpy as np  # noqa: PLC0415
+    _, rows, cols = cells.shape
+    pad = np.pad(cells, ((0, 0), (r, r), (r, r)))
+    out = np.zeros_like(cells)
+    for dy in range(2 * r + 1):
+        for dx in range(2 * r + 1):
+            out |= pad[:, dy: dy + rows, dx: dx + cols]
+    return out
+
+
+def people_masks(clip: Path, count: int, w: int, h: int, fps: int) -> list:
+    """The people pass (white where a person is) as `count` w x h masks, framed as the guide is (guide_frames)."""
+    import numpy as np  # noqa: PLC0415
+    return [np.asarray(f.convert("L")) > 127 for f in guide_frames(clip, count, w, h, fps)]
+
+
+def crossfade(old, new):
+    """The frames two chained clips share, from the first's (`old`) to the second's (`new`): each frame a little
+    more of the second, so the shot passes from one clip to the next over the overlap instead of on one frame."""
+    import numpy as np  # noqa: PLC0415
+    k = len(old)
+    w = np.linspace(0.0, 1.0, k + 2, dtype="float32")[1:-1].reshape(k, 1, 1, 1)
+    return np.clip(old.astype("float32") * (1 - w) + new.astype("float32") * w, 0, 255).round().astype("uint8")
 
 
 def match_colour(video, painted, given):

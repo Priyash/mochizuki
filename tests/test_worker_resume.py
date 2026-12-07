@@ -257,3 +257,93 @@ def test_a_two_clip_finish_paused_in_its_second_clip_carries_on_to_the_same_fram
     assert info["segments"] == w.wan_segments(job["seconds"], cfg["fps"], cfg["max_frames"],
                                                overlap=w.FINISH_OVERLAP) == [9, 9, 9]
     assert not (w.RESUME_DIR / "ft-job").exists()          # the clip is made: its checkpoint is gone
+
+
+# ---------------------------------------------------------------- the 3D's hold, token by token
+def test_one_strength_for_everything_stays_one_number():
+    w, pipe = _worker(), _pipe()
+    people = [np.zeros((32, 32), bool)] * 9
+    assert w.vace_scale(pipe, 9, 1, 32, 32, 0.55) == 0.55
+    assert w.vace_scale(pipe, 9, 1, 32, 32, 0.55, sheets=0.55, setting=0.55, people=people) == 0.55
+    assert w.vace_scale(pipe, 9, 0, 32, 32, 0.55, sheets=1.0) == 0.55            # no stills to hold apart
+    assert w.vace_scale(pipe, 9, 1, 32, 32, 0.55, setting=1.0) == 0.55           # no people pass: no set apart
+
+
+def test_the_stills_come_first_and_the_set_is_held_apart_from_the_people():
+    w, pipe = _worker(), _pipe()
+    per = (32 // 8 // 2) ** 2                                  # 2 x 2 patches a latent frame at 32 x 32
+    s = w.vace_scale(pipe, 9, 1, 32, 32, 0.55, sheets=1.0)
+    assert s.shape == (2, (1 + 3) * per, 1)                    # 2 VACE layers; the still, then 3 latent frames
+    assert torch.all(s[:, :per] == 1.0) and torch.all(s[:, per:] == 0.55)
+    for frames, latent in ((10, 3), (12, 4), (13, 4)):         # the frames rounded to 4k + 1, as the pipeline does
+        assert w.vace_scale(pipe, frames, 2, 32, 32, 0.5, sheets=1.0).shape[1] == (2 + latent) * per
+    # a 64 x 64 clip: 4 x 4 tokens; a person in the top left token of frame 5 only (latent frame 2: frames 5-8)
+    people = [np.zeros((64, 64), bool) for _ in range(9)]
+    people[5][2:6, 3:9] = True
+    s = w.vace_scale(pipe, 9, 1, 64, 64, 0.5, sheets=1.0, setting=0.9, people=people)[0, :, 0]
+    still, lat = s[:16], s[16:].reshape(3, 4, 4)
+    assert torch.all(still == 1.0)
+    assert torch.all(lat[0] == 0.9) and torch.all(lat[1] == 0.9)            # frame 0, then frames 1-4: no one
+    assert torch.all(lat[2][:2, :2] == 0.5)                    # frames 5-8: her token and the one round it, soft
+    assert torch.allclose(lat[2][2, :3], torch.tensor(0.7)) and torch.allclose(lat[2][:3, 2], torch.tensor(0.7))
+    assert torch.all(lat[2][3, :] == 0.9) and torch.all(lat[2][:, 3] == 0.9)   # the set beyond: held firmly
+
+
+def test_a_scale_per_token_reaches_the_model_and_one_value_makes_the_plain_frames():
+    w = _worker()
+
+    def run(scale):
+        with torch.inference_mode():
+            return _pipe()(**{**_kwargs(), "conditioning_scale": scale}).frames[0]
+    want = run(0.6)
+    np.testing.assert_array_equal(run(w.vace_scale_tokens(_pipe(), 9, 1, 32, 32, 0.6, 0.6)), want)
+    assert np.abs(run(w.vace_scale_tokens(_pipe(), 9, 1, 32, 32, 0.6, 1.0)) - want).max() > 1e-3   # the still's own
+    held = w.vace_scale_tokens(_pipe(), 9, 1, 32, 32, 0.6, 0.6, 1.0, [np.zeros((32, 32), bool)] * 9)   # no one
+    assert held.shape == (2, 16, 1) and torch.all(held[:, 4:] == 1.0) and np.abs(run(held) - want).max() > 1e-3
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+def test_a_finish_holds_the_set_by_its_people_pass_in_every_clip(tmp_path, monkeypatch):
+    w = _worker()
+    for name, src in (("depth.mp4", "testsrc=size=128x128:rate=8"),
+                      ("people.mp4", "color=c=black:size=128x128:rate=8")):   # a person: a box in the top left
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", src, "-vf",
+                        "drawbox=x=4:y=4:w=10:h=12:c=white:t=fill" if name == "people.mp4" else "null",
+                        "-t", "2", "-pix_fmt", "yuv420p", str(tmp_path / name)], check=True)
+    Image.fromarray((np.random.default_rng(5).random((48, 32, 3)) * 255).astype("uint8")).save(tmp_path / "ref.png")
+    job = {"key": "ft-job", "seconds": 2, "control": "depth.mp4", "people": "people.mp4", "refs": ["ref.png"],
+           "prompt": "p"}
+    cfg = {"model": "toy", "width": 128, "height": 128, "fps": 8, "max_frames": 9, "steps": 2,
+           "guidance_scale": 1.0, "max_refs": 2, "conditioning_scale": 0.55}
+    g = torch.Generator("cpu").manual_seed(3)
+    embeds = {"p": torch.randn(1, 8, 32, generator=g), "n": torch.randn(1, 8, 32, generator=g)}
+    made, scales = {}, []
+    call = diffusers.WanVACEPipeline.__call__
+
+    def seen(self, **kw):
+        scales.append(kw["conditioning_scale"])
+        return call(self, **kw)
+    monkeypatch.setattr(diffusers.WanVACEPipeline, "__call__", seen)
+
+    def engine(**more):
+        e = object.__new__(w.WanFinish)
+        e.cfg, e.torch, e.pipe, e.embeds, e.negative, e.resumable = {**cfg, **more}, torch, _pipe(), embeds, "n", False
+        return e
+    monkeypatch.setattr(w, "write_video", lambda frames, out, fps, crf: made.__setitem__(out.name, frames))
+    w.RESUME_DIR, w.DEADLINE = None, None
+    plain = engine().run(job, tmp_path, tmp_path / "plain.mp4")
+    assert scales == [0.55] * 3 and "set_conditioning_scale" not in plain
+    scales.clear()
+    info = engine(set_conditioning_scale=1.0, ref_conditioning_scale=1.0).run(job, tmp_path, tmp_path / "held.mp4")
+    assert len(scales) == 3 and all(s.shape == (2, (1 + 3) * 64, 1) for s in scales)      # every clip, chained too
+    for s in scales:                                            # 8 x 8 tokens: hers, the ones round her, the set
+        lat = s[0, 64:, 0].reshape(3, 8, 8)
+        assert torch.all(s[:, :64] == 1.0) and torch.all(lat[:, :2, :2] == 0.55) and torch.all(lat[:, 3:, :] == 1.0)
+        assert torch.allclose(lat[:, 2, :3], torch.tensor(0.775))
+    assert info["set_conditioning_scale"] == 1.0 and info["ref_conditioning_scale"] == 1.0
+    assert 0.005 < info["people_share"] < 0.02                  # a 10 x 12 box in 128 x 128
+    assert made["held.mp4"].shape == made["plain.mp4"].shape
+    scales.clear()
+    del job["people"]                                           # a render from before the people pass
+    engine(set_conditioning_scale=1.0).run(job, tmp_path, tmp_path / "old.mp4")
+    assert scales == [0.55] * 3                                 # the set is not held apart without its mask

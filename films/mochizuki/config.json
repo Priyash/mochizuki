@@ -154,7 +154,7 @@
       "vram_headroom_gb": 2.5
     },
     "ai_finish": {
-      "_note": "The AI finish (worker WanFinish): repaints a shot's 3D render in the reference stills' look, guided by the render's depth (or lines), with Wan VACE. Render the shot first with guides: `python -m engine cgi render 1-05 --size 1280x720 --guides`, and test one shot outside the ledger with `python -m engine finish-test 1-05` (.github/workflows/finish-test.yml). This base setting is the cheap check: Wan2.1-VACE-1.3B at 832x480 (the 1.3B model is trained for 480p); ai_finish_720 is the 14B at 720p. style replaces style.txt in the finish's prompt: style.txt describes the 3D render's toon look, the finish paints the look of the approved stills. The stills are the shot's subjects, never the style scene (its people are not the cast); crops cuts a character sheet to its front view (x, y, width, height as fractions) and who says who each still shows. auto: false keeps it out of the producer's loop until the owner has looked at a first shot; use_in_cut: false keeps finished shots out of the cut until approved. fps 24 (the owner's choice on 7 Dec): the finish is made at the film's frame rate, with no frames repeated, from renders on ones. gpu_seconds_per_output_second is a guess until a run measures it (24 fps takes about 1.5x the work of 16). crops gives each sheet its views: the whole figure, and close-ups used when the shot's words say one of their match words (her laughing-with-flour close-up for 'Tsumugi laughing, flour on her nose'), so a detail of the moment is hers from the first frame. The prompt names only what the 3D camera sees (the render's seen.json, in things' words) and the scene's light (light, by scene): given the whole scene's words, the finish painted a house and a lantern into a close-up whose camera sees only the sea and the sky. light is light alone: no season, weather or anything falling (given 'autumn', the finish blew maple leaves across her face; given 'snow falling' or 'ash', it adds what the 3D does not show).",
+      "_note": "The AI finish (worker WanFinish): repaints a shot's 3D render in the reference stills' look, guided by the render's depth (or lines), with Wan VACE. Render the shot first with guides: `python -m engine cgi render 1-05 --size 1280x720 --guides`, and test one shot outside the ledger with `python -m engine finish-test 1-05` (.github/workflows/finish-test.yml). This base setting is the cheap check: Wan2.1-VACE-1.3B at 832x480 (the 1.3B model is trained for 480p); ai_finish_720 is the 14B at 720p. style replaces style.txt in the finish's prompt: style.txt describes the 3D render's toon look, the finish paints the look of the approved stills. The stills are the shot's subjects, never the style scene (its people are not the cast); crops cuts a character sheet to its front view (x, y, width, height as fractions) and who says who each still shows. auto: false keeps it out of the producer's loop until the owner has looked at a first shot; use_in_cut: false keeps finished shots out of the cut until approved. fps 24 (the owner's choice on 7 Dec): the finish is made at the film's frame rate, with no frames repeated, from renders on ones. gpu_seconds_per_output_second is a guess until a run measures it (24 fps takes about 1.5x the work of 16). crops gives each sheet its views: the whole figure, and close-ups used when the shot's words say one of their match words (her laughing-with-flour close-up for 'Tsumugi laughing, flour on her nose'), so a detail of the moment is hers from the first frame. The prompt names only what the 3D camera sees (the render's seen.json, in things' words) and the scene's light (light, by scene): given the whole scene's words, the finish painted a house and a lantern into a close-up whose camera sees only the sea and the sky. light is light alone: no season, weather or anything falling (given 'autumn', the finish blew maple leaves across her face; given 'snow falling' or 'ash', it adds what the 3D does not show). style is how the film is rendered, never a face or a light: given 'large expressive eyes', every character had them and Sayo came out a doll instead of her sheet's lined face (1-11, 7 Dec); each face is in its who line, taken from its sheet (her grey apron and knotted rope sash too), and the light is the scene's. things name what stands in the frame, never what moves by itself: given 'steaming rice', the finish painted steam the 3D has none of, as ghostly shapes drifting over the mortar. film_check refuses steam, smoke, anything falling or drifting, and the seasons in style, light and things. ref_conditioning_scale (null: as conditioning_scale) is the reference stills' own strength: the worker scales VACE's hints by it over the stills and by conditioning_scale over the clip, so the sheets can stay strong under a soft guide. set_conditioning_scale (null: as conditioning_scale) is the 3D's hold on everything but the people (the set, the props, the sky), from the people pass rendered with every guide: conditioning_scale then holds the people alone. Held at 0.55 everywhere, the finish put a railing, bamboo blinds and a house where the 3D has open sky and sea (1-11, 7 Dec); a soft guide is only needed for hair.",
       "model": "Wan-AI/Wan2.1-VACE-1.3B-diffusers",
       "control": "depth",
       "width": 832,
@@ -164,6 +164,8 @@
       "steps": 30,
       "guidance_scale": 5.0,
       "conditioning_scale": 1.0,
+      "ref_conditioning_scale": null,
+      "set_conditioning_scale": null,
       "flow_shift": 3.0,
       "max_refs": 2,
       "crf": 10,
@@ -171,7 +173,7 @@
       "auto": false,
       "use_in_cut": false,
       "gpu_seconds_per_output_second": 600,
-      "style": "3D CGI animated feature film still: stylised 3D characters with soft rounded features and large expressive eyes, soft subsurface-lit skin, finely detailed hair, woven cotton cloth with visible stitching and wear, physically based materials, soft global illumination with warm practical light and a gentle rim light, rich natural colour, cinematic 16:9 framing. No text, no logos, no watermark.",
+      "style": "3D CGI animated feature film still: stylised 3D characters, soft subsurface-lit skin, finely detailed hair, woven cotton cloth with visible stitching and wear, physically based materials, soft global illumination and a gentle rim light, rich natural colour, cinematic 16:9 framing. No text, no logos, no watermark.",
       "crops": {
         "tsumugi_ch1": [
           {
@@ -314,9 +316,9 @@
       },
       "light": {
         "1A": "Night, just after dusk: cool silver moonlight and warm amber light, deep indigo shadows.",
-        "1B": "Blue winter dusk: cold blue light with one warm amber glow.",
-        "1C": "A winter night indoors: warm firelight from low down and cool blue light through paper.",
-        "2A": "Midday in high summer: bright sunlight, saturated greens.",
+        "1B": "Blue dusk: cold blue light with one warm amber glow.",
+        "1C": "Night indoors: warm firelight from low down and cool blue light through paper.",
+        "2A": "Midday: bright high sunlight, saturated greens.",
         "2B": "Noon indoors: bright, soft daylight from outside.",
         "2C": "Flat, colourless grey light.",
         "2D": "Dusk: deep blue twilight, small warm glows.",
@@ -338,7 +340,7 @@
         "sky": "the sky",
         "sea": "the sea",
         "moon": "the full moon",
-        "eaves": "the porch's eaves and posts",
+        "eaves": "the eaves and corner posts of the open porch",
         "floor.wood": "the wooden porch boards",
         "floor.snow": "snow on the ground",
         "floor.tatami": "tatami mats",
@@ -346,8 +348,8 @@
         "hearth": "a sunken hearth with a low fire",
         "shoji": "paper shoji screens",
         "mortar": "a stone mortar",
-        "mallet": "a wooden mallet",
-        "rice": "steaming rice in the mortar",
+        "mallet": "a wooden mallet with a thick barrel-shaped wooden head on a long wooden handle",
+        "rice": "a mound of white rice in the mortar",
         "lantern": "a paper lantern",
         "pampas": "pampas grass in a vase",
         "dumplings": "white rice dumplings stacked on a stand",
@@ -356,8 +358,8 @@
         "tray": "a lacquer tray"
       },
       "who": {
-        "tsumugi_ch1": "Tsumugi, a seven-year-old girl: a short black bob with a soft fringe, large dark eyes, an indigo sashiko-stitched cotton jacket over a cream crossed-collar top, dark trousers, straw sandals.",
-        "sayo": "Sayo, a grandmother in her seventies: silver hair in a low bun, a weathered kind face, a faded indigo work kimono, a plain apron tied with a rope sash."
+        "tsumugi_ch1": "Tsumugi, a seven-year-old girl: a short black bob with a straight-cut fringe, a round face with large dark eyes and rosy cheeks, an indigo sashiko-stitched cotton jacket with wide three-quarter sleeves over a cream crossed-collar top, dark cropped trousers, straw sandals.",
+        "sayo": "Sayo, a grandmother in her seventies: silver hair in a low bun, a weathered, deeply lined kind face, a plain faded indigo work kimono with its sleeves rolled back, a worn grey apron tied with a knotted rope sash."
       }
     },
     "ai_finish_720": {

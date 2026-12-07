@@ -224,7 +224,10 @@ def build(plan: dict) -> dict:
                 for o in [ob, *ob.children_recursive]:
                     o.hide_render = True
     for c in plan["characters"]:
+        before = set(bpy.data.objects)
         character.build(kit, c, plan["frames"])
+        for o in set(bpy.data.objects) - before:          # every part of the figure, however it is named (a
+            o["figure"] = c["name"]                        # model's meshes keep their own): the people pass
         made["characters"] += 1
     cam = camera(plan)
     moon = bpy.data.objects.get("moon")

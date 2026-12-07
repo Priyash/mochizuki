@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -59,10 +61,31 @@ def test_a_finish_goes_to_a_provider_and_comes_back(tmp_path):
     job = json.loads((sched.batch_dir(proj, built["batch"]) / "dataset" / "manifest.json").read_text())["jobs"][0]
     assert job["engine"] == "ai_finish" and job["kind"] == "finish" and job["media"] == "video"
     assert job["control"].endswith(f"{SHOT}.depth.mp4") and job["refs"]       # shipped beside the inputs
+    assert "people" not in job                                                 # a render from before the pass
     assert res["made"] == 1 and res["failed"] == 0, res
     out = proj.root / led.jobs(SHOT, "finish")[0]["path"]
     assert out.exists() and out.parent.parent.name == "finished"
     assert steps.finish_state(proj, led, proj.shot(SHOT)) == "done"
+
+
+@needs_ffmpeg
+def test_a_finish_ships_the_people_pass_rendered_with_its_guide(tmp_path):
+    proj = copy_project(tmp_path)
+    led = steps.open_ledger(proj)
+    clip = _guide(proj)
+    people = _guide(proj, control="people", source="color=c=black:size=160x90:rate=24")
+    assert steps.people_clip(proj, SHOT, clip) == people
+    spec = steps.finish_spec(proj, proj.shot(SHOT), 0, clip)
+    assert spec["people"] == proj.rel(people)
+    built, res = _finished(proj, led)
+    data = sched.batch_dir(proj, built["batch"]) / "dataset"
+    job = json.loads((data / "manifest.json").read_text())["jobs"][0]
+    assert job["people"].endswith(f"{SHOT}.people.mp4") and (data / job["people"]).exists()
+    assert res["made"] == 1, res
+    old = time.time() - 7200                                                   # another, older render's mask
+    os.utime(people, (old, old))
+    assert steps.people_clip(proj, SHOT, clip) is None and "people" not in steps.finish_spec(proj, proj.shot(SHOT),
+                                                                                              1, clip)
 
 
 @needs_ffmpeg
@@ -283,7 +306,7 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
                                                        "mortar": 0.04, "eaves": 0.04, "lantern": 0.005}))
     frame = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo")]).splitlines()[3]
     assert frame == ("In the frame: the sky, the sea, the wooden porch boards, a stone mortar, "
-                     "the porch's eaves and posts, a paper lantern.")             # the set's own floor: wood
+                     "the eaves and corner posts of the open porch, a paper lantern.")   # the set's own floor: wood
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.4, "sayo": 0.1, "tsumugi": 0.05,
                                                        "facing": {"sayo": "side", "tsumugi": "back"}}))
     both = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo"), proj.ref_path("tsumugi_ch1")])
@@ -320,6 +343,12 @@ def test_a_finish_test_tweaks_its_engines_in_memory_only(tmp_path):
                      ("steps+=2", "not text"), ("who.=x", "give KEY"), ("conditioning_scale", "give KEY")):
         with pytest.raises(ValueError, match=why):
             ft.tweak(proj, ["ai_finish_720"], [bad])
+    # the sheets' and the set's own strengths: null in the config (as the guide), so a test can set them
+    assert ft.tweak(proj, ["ai_finish_720"], ["ref_conditioning_scale=1.0", "set_conditioning_scale=0.9"]) == {
+        "ref_conditioning_scale": 1.0, "set_conditioning_scale": 0.9}
+    big = steps.finish_config(proj, "ai_finish_720")
+    assert big["ref_conditioning_scale"] == 1.0 and big["set_conditioning_scale"] == 0.9
+    assert steps.finish_config(proj)["set_conditioning_scale"] is None
 
 
 @needs_ffmpeg
@@ -1359,3 +1388,12 @@ def test_lightning_is_not_asked_once_kaggle_has_started_the_test_or_when_no_run_
     assert results is None and why == "Lightning: Kaggle started the test" and acct.starts() == []
     results, why = side.attempt(t, fits=lambda cap: False)
     assert results is None and acct.starts() == [] and "no time left in this job for a A100_40GB run" in why
+
+
+def test_two_chained_clips_pass_into_each_other_over_the_frames_they_share():
+    """The second clip's kept frames come back near, not equal, to the first's: the shot fades from one to the
+    other over them instead of cutting on one frame (a jump 20 times a frame's usual change on 1-11)."""
+    np = pytest.importorskip("numpy")
+    w = _worker()
+    old, new = np.zeros((5, 2, 2, 3), np.uint8), np.full((5, 2, 2, 3), 120, np.uint8)
+    assert [int(f[0, 0, 0]) for f in w.crossfade(old, new)] == [20, 40, 60, 80, 100]

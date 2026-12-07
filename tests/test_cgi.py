@@ -398,10 +398,13 @@ def test_render_with_guides_encodes_each_beside_the_shots_clip(proj, fake_blende
     monkeypatch.setattr(rnd, "command", lambda exe, plan_file, no_render=False:
                         [str(exe), "--plan", str(plan_file)] + (["--no-render"] if no_render else []))
     r = rnd.render_shot(proj, "1-05", size=(160, 90), guides=("depth", "lines"))
-    assert set(r["guides"]) == {"depth", "lines"}
+    assert set(r["guides"]) == {"depth", "lines", "people"}           # a guide brings the people's masks
     for g, f in r["guides"].items():
         assert Path(f).exists() and Path(f).name == f"1-05.{g}.mp4"
     assert steps.guide_clip(proj, "1-05", "depth") == Path(r["guides"]["depth"])   # where the finish looks
+    assert steps.people_clip(proj, "1-05", Path(r["guides"]["depth"])) == Path(r["guides"]["people"])
+    assert steps.people_clip(proj, "1-05", Path(r["guides"]["lines"])) == Path(r["guides"]["people"])
+    assert planner.build(proj, "1-05", size=(160, 90))["guides"] == []    # no guide asked: no masks either
     assert Path(r["seen"]).name == "1-05.seen.json"                                 # what the camera saw
     assert steps.guide_seen(proj, "1-05") == {"sea": 0.4, "tsumugi": 0.35, "sky": 0.25}
     with pytest.raises(ValueError, match="no guide pass"):
@@ -473,28 +476,45 @@ def test_guides_render_sharp_on_black_and_put_the_scene_back(tmp_path):
                           "view": sc.view_settings.view_transform,
                           "sky": [n.inputs["Strength"].default_value for n in bg],
                           "percent": sc.render.resolution_percentage, "samples": sc.eevee.taa_render_samples}})
+            if name == "people":                                       # each mesh's colour, its ink shell's state
+                seen[-1]["paint"] = {{o.name: [next(n for n in m.node_tree.nodes if n.type == "EMISSION")
+                                              .inputs["Color"].default_value[0] for m in o.data.materials]
+                                      for o in sc.objects if o.type == "MESH"}}
+                seen[-1]["inked"] = [m.show_render for o in sc.objects for m in o.modifiers if m.name == "ink"]
         guides._render_frames = frames
         said = []
         for o in [o for o in sc.objects if o.type == "MESH"]:          # the start-up scene's cube
             bpy.data.objects.remove(o)
         bpy.ops.mesh.primitive_cube_add(size=2.0, location=(0, 0, -6))
         bpy.context.active_object.name = "box.part"
+        box = bpy.context.active_object
+        box.data.materials.append(bpy.data.materials.new("wood"))
+        ink = box.modifiers.new("ink", "SOLIDIFY")
         for who, at, turn in (("pat", -1.0, -90.0), ("kim", 1.0, 90.0)):   # a head's front is its -Y
             bpy.ops.mesh.primitive_uv_sphere_add(radius=0.4, location=(at, 0, -4.5))
             head = bpy.context.active_object
             head.name, head.rotation_euler = f"{{who}}.head", (math.radians(turn), 0, 0)
+            head["figure"] = who                                       # as build marks every part of a figure
         ob.location = (0, 0, 0)
-        plan = {{"guides": ["depth", "lines"], "frame_range": [1, 1],
-                 "output": {{"guides": {{"depth": {str(tmp_path / "d")!r}, "lines": {str(tmp_path / "l")!r}}}}}}}
+        plan = {{"guides": ["depth", "lines", "people"], "frame_range": [1, 1],
+                 "output": {{"guides": {{"depth": {str(tmp_path / "d")!r}, "lines": {str(tmp_path / "l")!r},
+                                        "people": {str(tmp_path / "p")!r}}}}}}}
         sc.render.resolution_percentage, sc.eevee.taa_render_samples = 50, 16     # a look at half size
         guides.render_guides(plan, lambda event, msg="", **k: said.append((event, k)))
         print(json.dumps({{"seen": seen, "said": said, "dof": cam.dof.use_dof, "lamp": lamp.hide_render,
                            "after": [sc.render.resolution_percentage, sc.eevee.taa_render_samples],
-                           "world_back": sc.world == sky, "view": sc.view_settings.view_transform}}))
+                           "world_back": sc.world == sky, "view": sc.view_settings.view_transform,
+                           "paint_after": {{o.name: [m.name for m in o.data.materials]
+                                            for o in sc.objects if o.type == "MESH"}}, "ink": ink.show_render}}))
     '''))
     out = subprocess.run([BPY, str(script)], capture_output=True, text=True, check=True).stdout
     r = json.loads(out.strip().splitlines()[-1])
-    depth, lines = r["seen"]
+    depth, lines, people = r["seen"]
+    assert people["guide"] == "people" and people["view"] == "Standard" and people["sky"] == [0.0]
+    assert people["paint"] == {"box.part": [0.0], "pat.head": [1.0], "kim.head": [1.0]}   # the people white
+    assert people["inked"] == [False]                                   # no outline thickens a shape
+    assert r["paint_after"] == {"box.part": ["wood"], "pat.head": [], "kim.head": []} and r["ink"] is True
+    assert dict(r["said"])["guide.start"] == {"guide": "people", "figures": 2}
     assert depth == {"guide": "depth", "dof": False, "lamp": True, "view": "Raw", "sky": [0.0],   # disparity as is
                      "percent": 100, "samples": 6}                     # the whole size, a few samples
     assert lines == {"guide": "lines", "dof": False, "lamp": True, "view": "Standard", "sky": [0.0],
