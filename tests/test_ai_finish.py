@@ -654,9 +654,10 @@ def test_the_finish_hands_the_pipeline_its_prompt_on_the_pipelines_device(tmp_pa
     kw = calls["calls"][0]
     assert kw["prompt_embeds"] == ("a prompt", "cuda:0")                 # given embeddings: moved here, not there
     assert kw["negative_prompt_embeds"] == ("a negative", "cuda:0")
-    assert len(kw["video"]) == kw["num_frames"] == 49 and len(kw["reference_images"]) == 1
+    frames = 3 * steps.finish_config(proj)["fps"] + 1                     # 3 s at the film's frame rate, 4k+1
+    assert len(kw["video"]) == kw["num_frames"] == frames and len(kw["reference_images"]) == 1
     assert (kw["width"], kw["height"], kw["num_inference_steps"]) == (832, 480, 30)
-    assert info["frames"] == 49 and (tmp_path / "out.mp4").exists()
+    assert info["frames"] == frames and (tmp_path / "out.mp4").exists()
 
 
 @needs_ffmpeg
