@@ -1,0 +1,55 @@
+# A finished shot against its 3D, run by a program (Actions > finish-check > Run workflow): for each finish test
+# named, its finishes and its depth guide come from the release finish-tests, and engine/finish_check.py looks for
+# things made up where the 3D is open (the finish's own depth, from Depth Anything V2 Small on the CPU, against the
+# 3D's), pop-ins where the 3D is still and jumps. The reports and their pictures are the run's artifact. It reads
+# the release only, and spends nothing: no GPU, no units.
+name: finish-check
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: "Finish test ids, separated by spaces (ft-1-11-20261207-123622 ...)"
+        required: true
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      - run: |
+          pip install -q numpy pillow "transformers>=4.45"
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Check each test's finishes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTS: ${{ inputs.tests }}
+        run: |
+          set -u
+          mkdir -p checks
+          for t in $TESTS; do
+            if ! [[ "$t" =~ ^ft-[0-9A-Za-z_-]+$ ]]; then echo "not a finish test id: $t"; exit 2; fi
+            d="checks/$t"
+            mkdir -p "$d/in"
+            gh release download finish-tests -D "$d" -p "$t-*.mp4" -p "$t-inputs.tar.gz" --clobber
+            tar -xzf "$d/$t-inputs.tar.gz" -C "$d/in"
+            guide=$(ls "$d"/in/*.depth.mp4 2>/dev/null | head -1)
+            people=$(ls "$d"/in/*.people.mp4 2>/dev/null | head -1)
+            if [ -z "$guide" ]; then echo "$t: no depth guide in its inputs"; continue; fi
+            for f in "$d/$t"-*.mp4; do
+              case "$f" in *-side.mp4|*-preview-*) continue ;; esac
+              python -m engine finish-check --finish "$f" --guide "$guide" ${people:+--people "$people"} \
+                --out "${f%.mp4}" || true
+            done
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: finish-check
+          path: |
+            checks/**/*-check.json
+            checks/**/*.png

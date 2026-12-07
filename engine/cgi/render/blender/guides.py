@@ -4,11 +4,13 @@
             give it): the nearest surface the camera sees white, the far end of the shot a dark grey
             that still stands apart from the sky's black, so the horizon and the far set are shown
     lines   the ink lines and the drawn face parts (eyes, brows, mouth), white on black
+    people  every part of every figure white, all else black: where the finish may move away from the 3D's
+            shapes (hair it only roughs out) and where it must keep to them (the set, the sky)
 
 With any guide, what the camera sees is reported too (guide.seen: each object's share of the frame,
 by name before its first dot, and the sky's), so the finish's prompt names only what is in the frame.
 
-Both are sharp (no depth of field) on a black world, with the lights off: they are all emission.
+All are sharp (no depth of field) on a black world, with the lights off: they are all emission.
 What a pass changes (materials, the ink's colour, the world, colour management, focus, lights) is
 put back afterwards, and the .blend is saved before any pass runs, so it never holds a guide's state.
 Runs inside Blender, like the rest of this folder.
@@ -180,6 +182,35 @@ def _render_frames(out: str, first: int, last: int, say, name: str) -> None:
         say("render.guide", "", guide=name, frame=f, of=last, seconds=round(time.time() - t, 2))
 
 
+def people_pass(out: str, first: int, last: int, say) -> None:
+    """Every mesh of a figure (build marks each part with its "figure") white, every other black, the ink shells
+    off (an outline would only thicken a shape): a mask of the people in every frame."""
+    white, black = _emission("guide.white", (1.0, 1.0, 1.0)), _emission("guide.black", (0.0, 0.0, 0.0))
+    swapped: list[tuple] = []
+    bare: list = []                                       # meshes with no material: given one for the pass only
+    inks = [m for o in _meshes() for m in o.modifiers if m.type == "SOLIDIFY" and m.name == INK]
+    for m in inks:
+        m.show_render = False
+    for ob in _meshes():
+        colour = white if ob.get("figure") else black
+        if not ob.material_slots:
+            ob.data.materials.append(colour)
+            bare.append(ob.data)
+        for slot in ob.material_slots:
+            swapped.append((slot, slot.material))
+            slot.material = colour
+    try:
+        say("guide.start", "people", guide="people", figures=len({o["figure"] for o in _meshes() if o.get("figure")}))
+        _render_frames(out, first, last, say, "people")
+    finally:
+        for slot, mat in swapped:
+            slot.material = mat
+        for data in bare:
+            data.materials.clear()
+        for m in inks:
+            m.show_render = True
+
+
 def render_guides(plan: dict, say) -> None:
     """Render every guide the plan asks for into its folder (plan["output"]["guides"][name])."""
     wanted = plan.get("guides") or []
@@ -251,6 +282,8 @@ def render_guides(plan: dict, say) -> None:
                     emit.inputs["Color"].default_value = c
                 for slot, mat in swapped:
                     slot.material = mat
+        if "people" in wanted:
+            people_pass(folders["people"], first, last, say)
     finally:
         sc.world = kept["world"]
         sc.render.resolution_percentage = kept["percent"]

@@ -16,6 +16,7 @@ kaggle = ["kaggle>=1.7", "six"]                   # the Kaggle provider's comman
 dev = [
     "pytest>=8",
     "pillow>=10",                                 # the 3D renderer's blank-frame check, and its test
+    "numpy>=1.26",                                # the finish's made-up check (finish-check), and its test
     "ruff==0.16.9",
     "mypy==2.3.1",
 ]
@@ -52,3 +53,5 @@ python_version = "3.11"
 files = ["engine"]
 ignore_missing_imports = true
 exclude = ["engine/cgi/render/blender/"]   # runs inside Blender, against bpy
+no_site_packages = true                    # the engine is the standard library's: its optional helpers (numpy,
+                                           # whose stubs need Python 3.12) are checked where they run, by tests

@@ -494,8 +494,21 @@ def finish_spec(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH,
         return None
     spec = _spec(p, s, "finish", idx, finish_prompt(p, s, cfg, refs), control=p.rel(clip), engine=engine,
                  media="video", refs=[p.rel(r) for r in refs])
+    people = people_clip(p, s.id, clip)
+    if people is not None:                           # where the people are: the worker holds the 3D on the rest
+        spec["people"] = p.rel(people)
     spec["key"] = _finish_key(p, s, idx, clip, engine, control)
     return spec
+
+
+def people_clip(p: Project, shot_id: str, clip: Path) -> Path | None:
+    """The people pass rendered with a guide clip (<shot>[-preview].people.mp4 beside <shot>[-preview].depth.mp4):
+    None for a render made before the pass existed, or one older than the guide (another render's)."""
+    stem = clip.name.split(".")[0]
+    mask = clip.with_name(f"{stem}.people.mp4")
+    if not mask.exists() or mask.stat().st_mtime < clip.stat().st_mtime - 3600:
+        return None
+    return mask
 
 
 def finish_state(p: Project, led: Ledger, s: Shot) -> str:

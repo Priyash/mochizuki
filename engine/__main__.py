@@ -218,6 +218,17 @@ def gpu_status(p: Project, args) -> int:
     return 0
 
 
+def finish_check(args) -> int:
+    """`finish-check`: a finished shot against its 3D (engine/finish_check.py). Exit 1 when something was found."""
+    from . import finish_check as fc  # noqa: PLC0415
+    people = Path(args.people) if args.people else None
+    report = fc.check(Path(args.finish), Path(args.guide), Path(args.out), people, depth=not args.no_depth)
+    print(f"{Path(args.finish).name}: {fc.summary(report)}")
+    for pic in report["pictures"]:
+        print(f"  {Path(args.out).parent / pic}")
+    return 0 if report["ok"] else 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="engine")
     ap.add_argument("--film", help="the film's folder (default: $FILM, else the only film in films/)")
@@ -251,6 +262,13 @@ def main(argv=None) -> int:
                                           "on what), the finish test's Kaggle notebook and the Kaggle GPU quota")
     a.add_argument("--colab", action="store_true")
     a.add_argument("--kaggle", action="store_true")
+    a = sub.add_parser("finish-check", help="a finished shot against its 3D: things made up where the 3D is open, "
+                                            "pop-ins where it is still, jumps (exit 1 when something is found)")
+    a.add_argument("--finish", required=True, help="the finished clip")
+    a.add_argument("--guide", required=True, help="its depth guide (<shot>.depth.mp4)")
+    a.add_argument("--people", help="its people pass (<shot>.people.mp4): the people are left out of the pop-ins")
+    a.add_argument("--out", required=True, help="where the report goes: <out>-check.json and its pictures")
+    a.add_argument("--no-depth", action="store_true", help="leave out the made-up check (it needs torch)")
     a = sub.add_parser("colab-smoke", help="the Colab round trip on a free CPU VM: no GPU, no units")
     a.add_argument("--work", default="colab-smoke")
     a = sub.add_parser("colab-sweep", help="stop any Colab GPU VM left running (the colab-run workflow's last step)")
@@ -411,6 +429,8 @@ def main(argv=None) -> int:
         return cgi_cli.run(p, args)
     if args.cmd == "gpu-status":
         return gpu_status(p, args)
+    if args.cmd == "finish-check":
+        return finish_check(args)
     if args.cmd in ("colab-runner", "colab-test", "colab-smoke", "colab-gpus", "colab-sweep"):
         from .log import set_file  # noqa: PLC0415
         from .providers import colab as cb  # noqa: PLC0415

@@ -29,6 +29,7 @@ BF16 = "bf16"            # bfloat16: Ampere or newer (A100, L4), or Apple Silico
 CAPABILITIES = frozenset({BF16})
 # The 3D render's guide passes for the AI finish (engine/cgi/render/blender/guides.py renders them)
 GUIDES = ("depth", "lines")
+MASKS = ("people",)      # rendered with any guide, and never one: where the people are in each frame
 FINISH_KEYS = ("model", "width", "height", "fps", "max_frames")    # what engines.ai_finish must say
 
 
