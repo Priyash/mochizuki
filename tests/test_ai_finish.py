@@ -764,6 +764,19 @@ def test_a_long_finish_goes_on_from_the_last_clips_frames_kept_as_they_are(tmp_p
     assert len(second["video"]) == len(second["mask"]) == second["num_frames"] == 69
 
 
+def test_a_chained_clip_takes_the_colour_of_the_frames_it_went_on_from():
+    np = pytest.importorskip("numpy")
+    w = _worker()
+    rng = np.random.default_rng(1)
+    given = rng.integers(40, 200, (5, 8, 8, 3)).astype("uint8")                 # the last clip's last frames
+    warmer = np.clip(given.astype(int) * [1.05, 1.0, 0.9] + [6, 2, -4], 0, 255).astype("uint8")
+    clip = np.concatenate([warmer, warmer[::-1]])                              # what came back, a little warmer
+    fixed = w.match_colour(clip, clip[:5], given)
+    assert fixed.dtype == np.uint8 and fixed.shape == clip.shape
+    assert np.abs(fixed[:5].reshape(-1, 3).mean(0) - given.reshape(-1, 3).mean(0)).max() < 0.6
+    assert np.abs(fixed[:5].astype(int) - given.astype(int)).mean() < 2         # back to the frames it was given
+
+
 @needs_ffmpeg
 def test_a_kept_colab_test_waits_for_a_gpu_and_is_collected_when_it_comes(tmp_path):
     pytest.importorskip("PIL")
