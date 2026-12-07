@@ -449,7 +449,8 @@ def in_frame(p: Project, s: Shot, cfg: dict, seen: dict, people: set[str]) -> st
 
 def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:
     """The finish's prompt: its own look (engines.ai_finish.style, in place of style.txt, which describes the
-    3D render's toon look), the scene's light (engines.ai_finish.light), the shot, what the camera actually
+    3D render's toon look), where the scene is (engines.ai_finish.place: the film's own geography, so what the
+    finish paints is of that place), the scene's light (engines.ai_finish.light), the shot, what the camera actually
     sees (guide_seen) and who each of its stills shows (engines.ai_finish.who). Only what the 3D render
     shows is named: given the whole scene's words ("a farmhouse above rice terraces, paper lanterns lit"),
     the model painted a house and a lantern into a close-up whose camera sees only the sea and the sky.
@@ -464,14 +465,16 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:
         return p.prompt(s, extra=people, style=cfg.get("style"))
     own = p.prompts_dir / f"{s.id}.txt"
     shot = own.read_text(encoding="utf-8").strip() if own.exists() else s.shot
-    light = (cfg.get("light") or {}).get(p.scene_of(s)[0] or "", "")
+    scene = p.scene_of(s)[0] or ""
+    light = (cfg.get("light") or {}).get(scene, "")
+    place = (cfg.get("place") or {}).get(scene, "")
     shown = {n.split("_")[0] for n in names if n in who}
     frame = in_frame(p, s, cfg, seen, shown)
     facing = seen.get("facing")
     turned: dict[str, str] = facing if isinstance(facing, dict) else {}
     ways = {"back": "is seen from behind", "side": "is seen in profile"}
     turns = " ".join(f"{n.title()} {ways[w]}." for n in sorted(shown) if (w := turned.get(n, "")) in ways)
-    return "\n".join(x for x in ((cfg.get("style") or "").strip(), light, shot, frame, turns, people) if x)
+    return "\n".join(x for x in ((cfg.get("style") or "").strip(), place, light, shot, frame, turns, people) if x)
 
 
 def _finish_key(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH, control: str | None = None) -> str:

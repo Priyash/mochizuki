@@ -2,7 +2,7 @@
   "_note": "Sets for the 3D pipeline, by scene (scenes.json names). Every shot of a scene is built from the same set, so place, props and marks never drift between shots. Metres, Z up; the front of the set is -Y (front_yaw 0). A mark is where a character stands or kneels and the way they face (yaw 0 faces -Y, 90 faces +X). props are where things sit when a shot does not move them. Pieces and props are drawn by engine/cgi/render/blender/props.py; anything it does not know is skipped with a warning.",
   "sets": {
     "1A": {
-      "_what": "The farmhouse porch on Tsukimi night: wooden boards, the stone mortar, a paper lantern under the eaves, the sea and the moon beyond.",
+      "_what": "The farmhouse porch on Tsukimi night, on the Noto coast: wooden boards, the stone mortar, a paper lantern under the eaves; below, small terraced paddies harvested to stubble stepping down to the bay, rice drying on hasa racks, neighbours' farmhouses with black tile roofs and lit windows, black pines along the shore, a rock islet, the mountains far across the bay, and the full moon rising over the sea.",
       "front_yaw": 0,
       "pieces": [
         {
@@ -25,7 +25,7 @@
             30,
             -6
           ],
-          "size": 400
+          "size": 1400
         },
         {
           "kind": "moon",
@@ -48,6 +48,219 @@
             2.6
           ],
           "posts": true
+        },
+        {
+          "kind": "terraces",
+          "at": [
+            0,
+            -1,
+            0
+          ],
+          "steps": 13,
+          "width": 90,
+          "run": 2.4,
+          "drop": 0.45,
+          "top": -0.7,
+          "seed": 11
+        },
+        {
+          "kind": "hasa",
+          "at": [
+            -9,
+            13.4,
+            -3.4
+          ],
+          "length": 6
+        },
+        {
+          "kind": "hasa",
+          "at": [
+            10,
+            15.8,
+            -3.85
+          ],
+          "length": 5,
+          "rot": [
+            0,
+            0,
+            8
+          ]
+        },
+        {
+          "kind": "farmhouse",
+          "at": [
+            -24,
+            12,
+            -2.5
+          ],
+          "size": [
+            9,
+            6,
+            3.2
+          ],
+          "lit": 2,
+          "seed": 1,
+          "rot": [
+            0,
+            0,
+            6
+          ]
+        },
+        {
+          "kind": "farmhouse",
+          "at": [
+            -36,
+            24,
+            -4.75
+          ],
+          "size": [
+            8,
+            6,
+            3.0
+          ],
+          "lit": 1,
+          "seed": 2,
+          "rot": [
+            0,
+            0,
+            -4
+          ]
+        },
+        {
+          "kind": "farmhouse",
+          "at": [
+            26,
+            15,
+            -2.95
+          ],
+          "size": [
+            10,
+            6,
+            3.2
+          ],
+          "lit": 1,
+          "seed": 3,
+          "rot": [
+            0,
+            0,
+            -8
+          ]
+        },
+        {
+          "kind": "farmhouse",
+          "at": [
+            38,
+            27,
+            -5.2
+          ],
+          "size": [
+            8,
+            5,
+            3.0
+          ],
+          "lit": 2,
+          "seed": 4,
+          "rot": [
+            0,
+            0,
+            5
+          ]
+        },
+        {
+          "kind": "pine",
+          "at": [
+            -4.6,
+            3.0,
+            -1.15
+          ],
+          "height": 6.5,
+          "seed": 1
+        },
+        {
+          "kind": "pine",
+          "at": [
+            9,
+            9,
+            -2.5
+          ],
+          "height": 5.0,
+          "seed": 2
+        },
+        {
+          "kind": "pine",
+          "at": [
+            -18,
+            29,
+            -6.1
+          ],
+          "height": 8.0,
+          "seed": 3
+        },
+        {
+          "kind": "pine",
+          "at": [
+            14,
+            29.5,
+            -6.1
+          ],
+          "height": 7.0,
+          "seed": 4
+        },
+        {
+          "kind": "pine",
+          "at": [
+            31,
+            28.5,
+            -6.1
+          ],
+          "height": 9.0,
+          "seed": 5
+        },
+        {
+          "kind": "islet",
+          "at": [
+            -26,
+            70,
+            -6
+          ],
+          "size": 6,
+          "seed": 4
+        },
+        {
+          "kind": "ridge",
+          "at": [
+            150,
+            160,
+            -6
+          ],
+          "width": 220,
+          "height": 9,
+          "shade": "ridge_near",
+          "seed": 2
+        },
+        {
+          "kind": "ridge",
+          "at": [
+            -140,
+            300,
+            -6
+          ],
+          "width": 420,
+          "height": 12,
+          "shade": "ridge_near",
+          "seed": 4
+        },
+        {
+          "kind": "ridge",
+          "at": [
+            -200,
+            420,
+            -6
+          ],
+          "width": 700,
+          "height": 22,
+          "shade": "ridge_far",
+          "seed": 9
         }
       ],
       "props": {

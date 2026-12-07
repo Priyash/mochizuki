@@ -294,9 +294,10 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     (folder / "1-05.seen.json").write_text(json.dumps({"sea": 0.35, "tsumugi": 0.33, "sky": 0.31, "mallet": 0.002}))
     prompt = steps.finish_prompt(proj, s, cfg, refs)
     lines = prompt.splitlines()
-    assert lines[0] == cfg["style"] and lines[1] == cfg["light"]["1A"]      # the look, then the scene's light
-    assert lines[2] == s.shot and lines[3] == "In the frame: the sea, the sky."   # her, the who line, says who
-    assert lines[4] == cfg["who"]["tsumugi_ch1"] and len(lines) == 5
+    assert lines[0] == cfg["style"] and lines[1] == "On the Noto coast of Japan."   # the look, where we are,
+    assert lines[2] == cfg["light"]["1A"]                                               # the scene's light
+    assert lines[3] == s.shot and lines[4] == "In the frame: the sea, the sky."   # her, the who line, says who
+    assert lines[5] == cfg["who"]["tsumugi_ch1"] and len(lines) == 6
     for word in ("farmhouse", "lantern", "terraces", "mortar", "mallet"):  # none of it is in this close-up
         assert word not in prompt
     wide = proj.shot("1-11")
@@ -304,13 +305,20 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.33, "sea": 0.33, "floor": 0.08, "sayo": 0.08,
                                                        "mortar": 0.04, "eaves": 0.04, "lantern": 0.005}))
-    frame = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo")]).splitlines()[3]
+    frame = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo")]).splitlines()[4]
     assert frame == ("In the frame: the sky, the sea, the wooden porch boards, a stone mortar, "
                      "the eaves and corner posts of the open porch, a paper lantern.")   # the set's own floor: wood
+    (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.3, "sea": 0.2, "terraces": 0.1, "ridges": 0.01,
+                                                       "village": 0.02, "pines": 0.03, "sayo": 0.08}))
+    land = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo")]).splitlines()[4]
+    assert land == ("In the frame: the sky, the sea, small terraced rice paddies of the Noto coast stepping down "
+                    "the hillside to the sea, harvested to stubble, earth banks along their curving edges, the far "
+                    "mountain range across the bay, layer behind layer, old Noto farmhouses down the slope, glazed "
+                    "black tile roofs, a few windows lit warm, gnarled Japanese black pines.")   # the place, as built
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.4, "sayo": 0.1, "tsumugi": 0.05,
                                                        "facing": {"sayo": "side", "tsumugi": "back"}}))
     both = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo"), proj.ref_path("tsumugi_ch1")])
-    assert both.splitlines()[3:5] == ["In the frame: the sky.",
+    assert both.splitlines()[4:6] == ["In the frame: the sky.",
                                       "Sayo is seen in profile. Tsumugi is seen from behind."]
 
 

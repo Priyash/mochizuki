@@ -130,8 +130,23 @@ def test_the_finish_is_never_asked_for_what_the_3d_does_not_show():
                for x in film_check.config_problems(cfg))
     fin["style"] = _cfg()["engines"]["ai_finish"]["style"]
     fin["things"]["floor.snow"], fin["things"]["dumplings"] = "snow on the ground", "a dusty stand"   # it stands
-    fin["light"]["5B"] = "Night on the Moon: a black sky full of stars."                        # there
+    fin["light"]["5B"] = "Night: a black sky full of stars, warm gold light."                     # there
     assert not film_check.config_problems(cfg)
+
+
+def test_a_light_line_names_no_thing():
+    """A light line is said in every shot of its scene: "warm amber lantern light on the porch" would paint a lantern
+    into a close-up of hands. The sky goes with the light; the place is said in its own line."""
+    cfg = _cfg()
+    fin = cfg["engines"]["ai_finish"]
+    fin["light"]["1A"] = "Night: warm amber lantern light on the porch."
+    assert any("ai_finish.light.1A: 'lantern' names a thing" in x for x in film_check.config_problems(cfg))
+    fin["light"]["1A"] = "Night: the full moon over the sea."
+    assert any("ai_finish.light.1A: 'moon' names a thing" in x for x in film_check.config_problems(cfg))
+    fin["light"]["1A"] = "Night: cool silver moonlight under a deep sky; hushed and tender."
+    assert not film_check.config_problems(cfg)
+    fin["place"]["1A"] = "On the Noto coast of Japan, autumn."
+    assert any("ai_finish.place.1A: 'autumn'" in x for x in film_check.config_problems(cfg))
 
 
 def test_the_sheets_own_strength_is_null_or_a_number():
