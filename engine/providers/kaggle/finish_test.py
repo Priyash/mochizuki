@@ -452,6 +452,8 @@ KAGGLE_POLL_MINUTES = 5          # once Kaggle runs the test, how often to look
 FINAL_SAVE_TRIES = 3             # the state that ends a race is worth a second and third try ...
 FINAL_SAVE_WAIT_S = 30           # ... this long apart (then twice as long)
 PREFER_BF16, FIRST_WINS = "prefer-bf16", "race"   # kaggle_role
+KAGGLE_OFF = "off"            # kaggle_role off: Colab alone (a run of many shots, one after another, would spend
+                              # the week's Kaggle GPU hours, which other notebooks on the account need too)
 FP16_GPUS = ("T4",)                                # no bf16 on these: the worker runs them in fp16
 PLAN_REFUSAL = "Backend rejected accelerator"     # Colab's answer, at once, for a GPU the plan lacks
 NOT_GRANTED = "no GPU granted in time: "           # how the runner starts a refused request's line
@@ -533,11 +535,15 @@ def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[st
              "kaggle_minutes": minutes, "colab_minutes": colab_minutes, "winner": None, "kaggle": "pushed",
              "kaggle_seen": [], "colab_rounds": 0, "colab_last": "", "jobs": 0, "kaggle_role": kaggle_role,
              "fp16": None, "kaggle_accelerator": p.config[NAME].get("accelerator", DEFAULT_ACCELERATOR)}
-    try:
-        kgc.push(t["kernel"], p.config[NAME].get("accelerator", DEFAULT_ACCELERATOR), minutes * 60)
-    except KaggleError as e:                             # e.g. Kaggle's two GPU sessions are taken
-        state["kaggle"] = f"out: not started ({e})"[:400]
-    print(f"{t['test_id']}: {len(t['jobs'])} job(s), raced on Kaggle and Colab; inputs at "
+    if kaggle_role == KAGGLE_OFF:
+        state["kaggle"] = "out: not raced (Colab alone)"
+    else:
+        try:
+            kgc.push(t["kernel"], p.config[NAME].get("accelerator", DEFAULT_ACCELERATOR), minutes * 60)
+        except KaggleError as e:                         # e.g. Kaggle's two GPU sessions are taken
+            state["kaggle"] = f"out: not started ({e})"[:400]
+    print(f"{t['test_id']}: {len(t['jobs'])} job(s), raced on "
+          f"{'Colab alone' if kaggle_role == KAGGLE_OFF else 'Kaggle and Colab'}; inputs at "
           f"{release.url(t['archive'].name)}", flush=True)
     _save(release, state, t["folder"], now)
     return t, state

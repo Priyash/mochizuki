@@ -950,6 +950,20 @@ def test_a_race_runs_on_colab_when_a_gpu_comes_free_first_and_leaves_kaggle_queu
 
 
 @needs_ffmpeg
+def test_a_race_on_colab_alone_never_pushes_to_kaggle(tmp_path):
+    """kaggle_role off: a chain of shots raced one after another would spend the week's Kaggle GPU hours, which
+    the account's other notebooks need; Colab runs each test alone."""
+    pytest.importorskip("PIL")
+    from engine.providers.kaggle import finish_test as ft
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, grant={"L4"}, role="off")
+    assert kaggle.pushed == [] and st["kaggle"].startswith("out: not raced")
+    outcome, s = ft.race(proj, kaggle, colab, rel, t, st, clock.time() + 330 * 60, sleep=clock.sleep,
+                         now=clock.time)
+    assert outcome == "done" and s["backend"] == "colab" and s["gpu"] == "L4", s
+    assert kaggle.pushed == []
+
+
+@needs_ffmpeg
 def test_a_race_colab_won_is_over_even_when_its_report_cannot_be_uploaded(tmp_path):
     """The state that ends the race is saved before the report (and saved again if GitHub refuses it once): a
     report that fails halfway must never leave the race "racing", or colab-run would carry it on and Colab

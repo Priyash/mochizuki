@@ -356,6 +356,12 @@ python -m engine cgi culture --chapter 1       # what the display rules change i
   at their own strength (`ref_conditioning_scale`). `python -m engine finish-check` (and the `finish-check`
   workflow, for any finish test) checks a finished shot against its 3D: things made up where the 3D is open,
   pop-ins where it is still, and jumps where chained clips meet.
+  A sequence is finished shot by shot: the finish-test workflow with `then` (the shots after this one) starts
+  each next test once one is done, with the same settings (`colab_only` keeps Kaggle's GPU hours for the
+  account's other notebooks), and with `sequence` the last one starts the `sequence-cut` workflow
+  (`python -m engine sequence-cut 1-01..1-17`): the shots in their newest finishes, at the finish's size,
+  under the chapter's dialogue and subtitles, a shot not finished yet in its 3D render, on the release
+  finish-tests as `seq-<first>-<last>-<UTC>.mp4`.
 * ProRes into Resolve.
 
 ## Risks, plainly

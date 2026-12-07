@@ -218,6 +218,35 @@ def gpu_status(p: Project, args) -> int:
     return 0
 
 
+def sequence_cut(p: Project, args) -> int:
+    """`sequence-cut`: shots one after another in their newest AI finishes, under the chapter's dialogue
+    (engine/sequence.py); --upload puts it on the release finish-tests."""
+    from . import sequence  # noqa: PLC0415
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if not repo:
+        print("error: set GITHUB_REPOSITORY (owner/name): the finishes are on its release", file=sys.stderr)
+        return 2
+    try:
+        shots = sequence.shots_of(p, args.shots)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    tests = [x.strip() for x in (args.tests or "").split(",") if x.strip()] or None
+    r = sequence.cut(p, args.shots, Release(repo, tag=sequence.FINISHES), Path(args.work), args.engine, args.control,
+                     tests, cgi_release=Release(repo, tag=f"cgi-ch{shots[0].chapter}"))
+    if args.upload:
+        rel = Release(repo, tag=sequence.FINISHES)
+        out = Path(r["file"])
+        for f in [out, out.with_suffix(".json"), *(out.parent / x for x in r["subtitles"])]:
+            rel.upload(f)
+        print(f"on the release {sequence.FINISHES}: {rel.url(out.name)}")
+    print(json.dumps({k: v for k, v in r.items() if k != "cut"}, indent=1))
+    for c in r["cut"]:
+        print(f"  {c['shot']}  {c['seconds']:>2} s  {c['from']}" + (f" ({c['test']}; check {c['check']})"
+                                                                    if c.get("test") else ""))
+    return 0
+
+
 def finish_check(args) -> int:
     """`finish-check`: a finished shot against its 3D (engine/finish_check.py). Exit 1 when something was found."""
     from . import finish_check as fc  # noqa: PLC0415
@@ -269,6 +298,16 @@ def main(argv=None) -> int:
     a.add_argument("--people", help="its people pass (<shot>.people.mp4): the people are left out of the pop-ins")
     a.add_argument("--out", required=True, help="where the report goes: <out>-check.json and its pictures")
     a.add_argument("--no-depth", action="store_true", help="leave out the made-up check (it needs torch)")
+    a = sub.add_parser("sequence-cut", help="shots one after another in their newest AI finishes (the release "
+                                            "finish-tests), under the chapter's dialogue; a shot not finished "
+                                            "yet keeps its 3D render")
+    a.add_argument("shots", help="a run of shots, 1-01..1-17, or a list, 1-04,1-05")
+    a.add_argument("--tests", help="only these finish tests, comma-separated (else each shot's newest)")
+    a.add_argument("--engine", default="ai_finish_720", help="the finish engine whose clips are cut")
+    a.add_argument("--control", default="depth", help="the guide those finishes were made from")
+    a.add_argument("--work", default="sequence", help="where the cut and its parts are made")
+    a.add_argument("--upload", action="store_true", help="put the sequence, its report and subtitles on the "
+                                                         "release finish-tests")
     a = sub.add_parser("colab-smoke", help="the Colab round trip on a free CPU VM: no GPU, no units")
     a.add_argument("--work", default="colab-smoke")
     a = sub.add_parser("colab-sweep", help="stop any Colab GPU VM left running (the colab-run workflow's last step)")
@@ -308,9 +347,10 @@ def main(argv=None) -> int:
     a.add_argument("--kaggle-fresh", action="store_true",
                    help="both, with --resume: the owner's yes to delete the test's notebook while all of it is "
                         "still queued in Kaggle, and push it once, fresh")
-    a.add_argument("--kaggle-role", default="prefer-bf16", choices=["prefer-bf16", "race"],
+    a.add_argument("--kaggle-role", default="prefer-bf16", choices=["prefer-bf16", "race", "off"],
                    help="both: prefer-bf16 (bf16 GPUs first, a T4's fp16 run counts only if every clip came out "
-                        "clean) or race (the first to give a GPU runs it)")
+                        "clean), race (the first to give a GPU runs it) or off (Colab alone: Kaggle's GPU hours "
+                        "are kept for other notebooks)")
     a.add_argument("--tweak", action="append", default=[], metavar="KEY=VALUE",
                    help="this test only, its engines' settings changed in memory (config.json stays as it is): "
                         "KEY=VALUE (VALUE as JSON where it parses), KEY.NAME=VALUE for one entry of who or crops, "
@@ -431,6 +471,8 @@ def main(argv=None) -> int:
         return gpu_status(p, args)
     if args.cmd == "finish-check":
         return finish_check(args)
+    if args.cmd == "sequence-cut":
+        return sequence_cut(p, args)
     if args.cmd in ("colab-runner", "colab-test", "colab-smoke", "colab-gpus", "colab-sweep"):
         from .log import set_file  # noqa: PLC0415
         from .providers import colab as cb  # noqa: PLC0415
