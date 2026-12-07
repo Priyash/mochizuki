@@ -175,6 +175,7 @@
       "gpu_seconds_per_output_second": 600,
       "style": "3D CGI animated feature film still: stylised 3D characters, soft subsurface-lit skin, finely detailed hair, woven cotton cloth with visible stitching and wear, physically based materials, soft global illumination and a gentle rim light, rich natural colour, cinematic 16:9 framing. No text, no logos, no watermark.",
       "crops": {
+        "bowl_ch1": [0.16, 0.3, 0.68, 0.5],
         "tsumugi_ch1": [
           {
             "name": "front",
@@ -183,6 +184,21 @@
               0.0,
               0.32,
               1.0
+            ],
+            "facing": [
+              "front"
+            ]
+          },
+          {
+            "name": "side",
+            "box": [
+              0.585,
+              0.0,
+              0.205,
+              1.0
+            ],
+            "facing": [
+              "side"
             ]
           },
           {
@@ -257,6 +273,21 @@
               0.0,
               0.325,
               1.0
+            ],
+            "facing": [
+              "front"
+            ]
+          },
+          {
+            "name": "side",
+            "box": [
+              0.6,
+              0.0,
+              0.2,
+              1.0
+            ],
+            "facing": [
+              "side"
             ]
           },
           {

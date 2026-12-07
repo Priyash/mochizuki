@@ -283,6 +283,41 @@ def test_a_sheet_gives_the_close_up_its_moment_asks_for(tmp_path):
     assert [r.name.split(".")[0] for r in two] == ["sayo", "tsumugi_ch1"]
 
 
+@needs_ffmpeg
+def test_a_sheet_shows_each_character_the_way_the_camera_sees_her(tmp_path):
+    """As an animator turns to the model sheet's view that matches the drawing: her profile when the camera sees
+    her side, her front when it sees her face, and no still at all from behind (given her face for a back, the
+    model put the girl's face on the grandmother and painted the girl as a pot of rice, 1-11, 7 Dec)."""
+    pytest.importorskip("PIL")
+    proj = copy_project(tmp_path)
+    cfg = steps.finish_config(proj)
+    views = cfg["crops"]["tsumugi_ch1"]
+    box = {v["name"]: v["box"] for v in views}
+    assert steps.sheet_views(views, "ms sayo swings, tsumugi (7) turns") == [box["front"]]     # no one knows: front
+    assert steps.sheet_views(views, "ms sayo swings, tsumugi (7) turns", "front") == [box["front"]]
+    assert steps.sheet_views(views, "ms sayo swings, tsumugi (7) turns", "side") == [box["side"]]
+    assert steps.sheet_views(views, "cu tsumugi laughing, flour on her nose", "side") == [
+        box["side"], box["laughing, flour on her nose"], box["face"]]
+    assert steps.sheet_views(views, "anything", "back") == []
+    front_only = [{"box": [0, 0, 0.3, 1], "facing": ["front"]}]
+    assert steps.sheet_views(front_only, "anything", "side") == [[0, 0, 0.3, 1]]   # no profile: the front it has
+    s = proj.shot("1-11")                                     # "Two-shot: Sayo hands her the bowl"
+    folder = cgi_config.work_dir(proj, cgi_config.settings(proj), "1-11")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.3, "sayo": 0.1, "tsumugi": 0.05,
+                                                       "facing": {"sayo": "front", "tsumugi": "back"}}))
+    refs = steps.finish_refs(proj, s, cfg)
+    assert refs == [steps.crop_ref(proj, proj.ref_path("sayo"), cfg["crops"]["sayo"][0]["box"]),   # her face alone,
+                    steps.crop_ref(proj, proj.ref_path("bowl_ch1"), cfg["crops"]["bowl_ch1"])]     # and the bowl: just it
+    prompt = steps.finish_prompt(proj, s, cfg, refs)
+    assert cfg["who"]["tsumugi_ch1"] in prompt and "Tsumugi is seen from behind." in prompt   # still said
+    (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.3, "sayo": 0.1, "tsumugi": 0.05,
+                                                       "facing": {"sayo": "side", "tsumugi": "side"}}))
+    side = {n: next(v["box"] for v in cfg["crops"][n] if v["name"] == "side") for n in ("sayo", "tsumugi_ch1")}
+    assert steps.finish_refs(proj, s, cfg) == [steps.crop_ref(proj, proj.ref_path("sayo"), side["sayo"]),
+                                               steps.crop_ref(proj, proj.ref_path("tsumugi_ch1"), side["tsumugi_ch1"])]
+
+
 def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     proj = copy_project(tmp_path, scenes=True)
     cfg = steps.finish_config(proj, "ai_finish_720")
