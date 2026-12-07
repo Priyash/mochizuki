@@ -734,6 +734,32 @@ def test_the_finish_hands_the_pipeline_its_prompt_on_the_pipelines_device(tmp_pa
 
 
 @needs_ffmpeg
+def test_a_long_finish_goes_on_from_the_last_clips_frames_kept_as_they_are(tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("PIL")
+    proj = copy_project(tmp_path)
+    clip = _guide(proj, source="testsrc=size=160x90:rate=24")
+    refs = steps.finish_refs(proj, proj.shot(SHOT), steps.finish_config(proj))
+    shutil.copyfile(clip, tmp_path / "guide.mp4")
+    shutil.copyfile(refs[0], tmp_path / "still.png")
+    cfg = {**steps.finish_config(proj), "width": 96, "height": 64}
+    calls = _finish_engine(monkeypatch, cfg, gpu_gb=40.0, capability=(8, 0))
+    w = _worker()
+    job = {"key": "k", "seconds": 6, "control": "guide.mp4", "refs": ["still.png"], "prompt": "a prompt"}
+    info = calls["engine"].run(job, tmp_path, tmp_path / "out.mp4")
+    first, second = calls["calls"]
+    ov = w.FINISH_OVERLAP
+    assert info["segments"] == [81, 69] and info["frames"] == 81 + 69 - ov             # 6 s at 24 fps
+    assert first["mask"] is None and len(first["reference_images"]) == 1               # the first clip: all painted
+    assert len(second["reference_images"]) == 1                                        # no last frame as a still
+    made = (np.clip(np.linspace(0, 1, 81 * 64 * 96 * 3, dtype="float32").reshape(81, 64, 96, 3), 0, 1)
+            * 255).round().astype("uint8")                                              # what the fake made first
+    assert [np.asarray(f).tolist() for f in second["video"][:ov]] == [f.tolist() for f in made[-ov:]]
+    assert [m.getextrema() for m in second["mask"]] == [(0, 0)] * ov + [(255, 255)] * (69 - ov)
+    assert len(second["video"]) == len(second["mask"]) == second["num_frames"] == 69
+
+
+@needs_ffmpeg
 def test_a_kept_colab_test_waits_for_a_gpu_and_is_collected_when_it_comes(tmp_path):
     pytest.importorskip("PIL")
     from test_mac import FakeRelease

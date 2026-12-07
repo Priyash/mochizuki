@@ -43,19 +43,19 @@ def wan_frames(seconds: float, fps: int, max_frames: int) -> int:
     return max(5, min(frames, cap))
 
 
-def wan_segments(seconds: float, fps: int, max_frames: int) -> list[int]:
+def wan_segments(seconds: float, fps: int, max_frames: int, overlap: int = 1) -> list[int]:
     """Frame counts of the clips that cover a shot. Each is 4k+1 frames and at most max_frames.
 
-    Long shots are chained: each next clip starts from the previous clip's last frame,
-    so it shares one frame with it. Total new frames >= the shot's length.
+    Long shots are chained: each next clip starts from the previous clip's last `overlap` frames,
+    so it shares them with it. Total new frames >= the shot's length.
     """
     need = max(1, math.ceil(seconds * fps))
     first = wan_frames(seconds, fps, max_frames)
     segs, have = [first], first
     while have < need:
-        nxt = wan_frames((need - have + 1) / fps, fps, max_frames)
+        nxt = wan_frames((need - have + overlap) / fps, fps, max_frames)
         segs.append(nxt)
-        have += nxt - 1
+        have += nxt - overlap
     return segs
 
 
@@ -858,6 +858,9 @@ def save_embeds(model: str, embeds: dict) -> None:
                      lambda p, e=e: torch.save(e, p))
 
 
+FINISH_OVERLAP = 5   # frames a chained finish clip takes from the one before: a latent frame of 1, then one of 4
+
+
 class WanFinish:
     """The AI finish: repaints a shot's 3D render in the look of its reference stills, guided by the
     render's depth or lines (Wan VACE, video-to-video). The guide keeps the camera, staging, timing and
@@ -945,8 +948,9 @@ class WanFinish:
         import numpy as np  # noqa: PLC0415
         torch, c = self.torch, self.cfg
         w, h, fps = c["width"], c["height"], c["fps"]
-        segs = wan_segments(job["seconds"], fps, c["max_frames"])
-        guide = guide_frames(inputs / job["control"], sum(segs) - (len(segs) - 1), w, h, fps)
+        ov = FINISH_OVERLAP
+        segs = wan_segments(job["seconds"], fps, c["max_frames"], overlap=ov)
+        guide = guide_frames(inputs / job["control"], sum(segs) - (len(segs) - 1) * ov, w, h, fps)
         refs = [letterbox(inputs / r, w, h) for r in job.get("refs", [])[: int(c.get("max_refs", 2))]]
         steps = int(c.get("steps", 30))
         ck = None
@@ -955,13 +959,17 @@ class WanFinish:
                                                    c.get("flow_shift"), c.get("scheduler"), seed_for(job["key"])],
                                                   sort_keys=True).encode()).hexdigest()[:16]
             ck = Checkpoint(RESUME_DIR, job["key"], fingerprint)
-        clips, start, last = [], 0, None
+        clips, start, prev = [], 0, None
+        keep, paint = _plain(w, h, 0), _plain(w, h, 255)           # VACE's mask: black is kept, white painted
         for n, frames in enumerate(segs):
             video = ck.segment(n) if ck is not None else None     # a clip an earlier session finished
             if video is None:
-                extra = [last] if last is not None else []   # a chained clip also sees where the last one ended
+                frames_in, mask = guide[start:start + frames], None
+                if prev is not None:     # a chained clip goes on from the last one's last frames, kept as they are:
+                    frames_in = [_image(f) for f in prev[-ov:]] + frames_in[ov:]   # given only as a still to look
+                    mask = [keep] * ov + [paint] * (frames - ov)     # at, it painted the shot afresh (a jump)
                 dev = self.pipe._execution_device          # the pipeline moves given embeddings in dtype only
-                kwargs = {"video": guide[start:start + frames], "reference_images": (refs + extra) or None,
+                kwargs = {"video": frames_in, "mask": mask, "reference_images": refs or None,
                           "prompt_embeds": self.embeds[job["prompt"]].to(dev),
                           "negative_prompt_embeds": self.embeds[self.negative].to(dev),
                           "height": h, "width": w, "num_frames": frames, "num_inference_steps": steps,
@@ -976,9 +984,9 @@ class WanFinish:
                 video = (np.clip(video, 0, 1) * 255).round().astype("uint8")
                 if ck is not None:
                     ck.save_segment(n, video)
-            clips.append(video if n == 0 else video[1:])
-            last = _image(video[-1])
-            start += frames - 1
+            clips.append(video if n == 0 else video[ov:])
+            prev = video
+            start += frames - ov
         full = np.concatenate(clips, axis=0)
         write_video(full, out, fps, crf=c.get("crf", 10))
         info = {"frames": int(full.shape[0]), "segments": segs, "fps": fps, "width": w, "height": h,
@@ -993,6 +1001,12 @@ class WanFinish:
 def _image(arr):
     from PIL import Image  # noqa: PLC0415
     return Image.fromarray(arr)
+
+
+def _plain(w: int, h: int, grey: int):
+    """A one-grey w x h image: a frame of VACE's mask (0 keeps the frame given, 255 paints it)."""
+    from PIL import Image  # noqa: PLC0415
+    return Image.new("L", (w, h), grey)
 
 
 def guide_frames(clip: Path, count: int, w: int, h: int, fps: int) -> list:
@@ -1030,8 +1044,8 @@ class StubFinish:
 
     def run(self, job: dict, inputs: Path, out: Path) -> dict:
         c = self.cfg
-        segs = wan_segments(job["seconds"], c["fps"], c["max_frames"])
-        frames = sum(segs) - (len(segs) - 1)
+        segs = wan_segments(job["seconds"], c["fps"], c["max_frames"], overlap=FINISH_OVERLAP)
+        frames = sum(segs) - (len(segs) - 1) * FINISH_OVERLAP
         subprocess.run([ffmpeg_exe(), "-loglevel", "error", "-y", "-i", str(inputs / job["control"]),
                         "-vf", f"fps={c['fps']},scale={c['width']}:{c['height']},format=yuv420p",
                         "-frames:v", str(frames), str(out)], check=True)
