@@ -93,25 +93,34 @@ def _detail(a) -> float:
 
 
 @needs_ffmpeg
-def test_a_shot_is_steadied_and_its_background_put_out_of_focus_around_the_people(tmp_path):
+def test_a_shot_is_steadied_and_its_background_put_out_of_focus_but_not_what_the_finish_brought_near(tmp_path):
+    from PIL import Image
     h, w, n = 108, 192, 9
     checks = ((np.indices((h, w)).sum(axis=0) // 2) % 2 * 120 + 60).astype("uint8")   # fine detail everywhere
-    fin, gds, ppl = [], [], []
-    for k in range(n):
-        f = np.stack([checks] * 3, axis=-1).astype("float32") * (1.03 if k % 2 else 0.97)   # it breathes
-        fin.append(f.clip(0, 255).astype("uint8"))
-        g = np.zeros((h, w), dtype="uint8")
-        g[54:] = round(grey(60.0) * 255)                               # the sea, far off; the sky above
-        g[30:90, 80:112] = round(grey(3.0) * 255)                      # someone 3 m away, where the lens is focused
-        gds.append(g)
-        m = np.zeros((h, w), dtype="uint8")
-        m[30:90, 80:112] = 255
-        ppl.append(m)
+    g = np.zeros((h, w), dtype="uint8")
+    g[54:] = round(grey(60.0) * 255)                                   # the sea, far off; the sky above
+    g[30:90, 80:112] = round(grey(3.0) * 255)                          # someone 3 m away, where the lens is focused
+    m = np.zeros((h, w), dtype="uint8")
+    m[30:90, 80:112] = 255
+    fin = [(np.stack([checks] * 3, axis=-1).astype("float32") * (1.03 if k % 2 else 0.97)).astype("uint8")
+           for k in range(n)]                                          # it breathes
+    seen = []
+
+    def estimate(images):                       # the finish's own depth: the 3D's, and a bowl held up in the sky
+        seen.append(len(images))
+        lw, lh = cp.LOOK_SIZE
+        d = np.asarray(Image.fromarray(g).resize((lw, lh), Image.BILINEAR), dtype="float32") / 255.0
+        d[int(8 * lh / h):int(24 * lh / h), int(140 * lw / w):int(170 * lw / w)] = grey(3.0)
+        return [d] * len(images)
+
     look = {**cp.LOOK, "deflicker": 1.0, "focus": 1.0}
     camera = {**CAMERA, "lens_mm": 85.0, "fstop": 1.4}                # wide open: the sea well out of focus
-    r = cp.composite(_clip(tmp_path / "f.mp4", fin), _clip(tmp_path / "g.mp4", gds), tmp_path / "out", look,
-                     people=_clip(tmp_path / "p.mp4", ppl), camera=camera)
+    args = (_clip(tmp_path / "f.mp4", fin), _clip(tmp_path / "g.mp4", [g] * n), tmp_path / "out", look)
+    assert cp.composite(*args, people=_clip(tmp_path / "p.mp4", [m] * n), camera=camera)["focus"] == {
+        "skipped": "no depth model (torch and transformers) for what the finish painted nearer"}
+    r = cp.composite(*args, people=tmp_path / "p.mp4", camera=camera, estimate=estimate)
     assert r["done"] == ["deflicker", "focus"] and r["frames"] == n
+    assert seen == [len(range(0, n, cp.LOOK_EVERY))] and r["painted_nearer"]["frames_with_some"] == seen[0]
     assert r["focus"]["widest_px"] == pytest.approx(cp.MAX_BLUR * h / 720)   # the sky's circle, capped
     assert (tmp_path / "out.mp4").exists() and (tmp_path / r["picture"]).exists()
     assert json.loads((tmp_path / "out.json").read_text())["done"] == r["done"]
@@ -122,9 +131,11 @@ def test_a_shot_is_steadied_and_its_background_put_out_of_focus_around_the_peopl
     before = [float(f.mean()) for f in fin]
     after = [float(f.mean()) for f in out]
     assert np.std(after) < np.std(before) * 0.6                        # the breathing held down
-    sharp, soft = out[4, 40:80, 88:104, 1], out[4, 5:25, 10:60, 1]      # the person; the sky, far from her
-    assert _detail(sharp) > 0.8 * _detail(fin[4][40:80, 88:104, 1])    # she keeps her detail
-    assert _detail(soft) < 0.5 * _detail(fin[4][5:25, 10:60, 1])       # the sky behind her does not
+    for (rows, cols), kept in (((slice(40, 80), slice(88, 104)), True),     # the person
+                             ((slice(11, 21), slice(146, 164)), True),     # the bowl the finish brought near
+                             ((slice(5, 25), slice(10, 60)), False)):      # the sky, far from both
+        ratio = _detail(out[4][rows, cols, 1]) / _detail(fin[4][rows, cols, 1])
+        assert (ratio > 0.8) if kept else (ratio < 0.5), (rows, cols, ratio)
 
 
 @needs_ffmpeg
@@ -137,10 +148,21 @@ def test_no_camera_means_no_focus_and_no_air(tmp_path):
     assert r["done"] == ["vignette"]
 
 
-def test_the_camera_comes_from_a_seen_json_or_a_finish_manifest(tmp_path):
+def test_the_camera_comes_from_a_seen_json_a_finish_manifest_or_itself(tmp_path):
     from engine.__main__ import camera_of
     (tmp_path / "seen.json").write_text(json.dumps({"sky": 0.3, "camera": CAMERA}))
     (tmp_path / "manifest.json").write_text(json.dumps({"jobs": [{"kind": "finish", "camera": CAMERA}]}))
     (tmp_path / "old.json").write_text(json.dumps({"jobs": [{"kind": "finish"}]}))
     assert camera_of(tmp_path / "seen.json") == camera_of(tmp_path / "manifest.json") == CAMERA
+    assert camera_of(json.dumps(CAMERA)) == CAMERA                     # for a test from before jobs carried it
     assert camera_of(tmp_path / "old.json") is None
+
+
+def test_what_the_finish_painted_nearer_than_the_3d_takes_its_own_depth():
+    g = np.zeros((20, 20), dtype="float32")
+    g[10:] = 0.5                                                       # the ground; the sky above
+    est = g.copy() * 4 + 1                                             # the model's own scale: no units
+    est[2:6, 2:6] = 0.5 * 4 + 1                                        # a bowl held up in the sky
+    near = cp.painted_nearer(est, g, None)
+    assert near[2:6, 2:6] == pytest.approx(0.5) and near.sum() == pytest.approx(0.5 * 16)
+    assert cp.painted_nearer(est, np.full((20, 20), 0.5, dtype="float32"), None) is None   # no open space

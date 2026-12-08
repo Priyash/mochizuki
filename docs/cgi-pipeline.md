@@ -353,7 +353,9 @@ python -m engine cgi culture --chapter 1       # what the display rules change i
   pass steadies its colour over time, moves it part of the way to the scene's colour key (the art board every
   background of a location is painted from), lays aerial perspective by real distance (the depth guide and the
   3D's near and far), puts back the 3D camera's own depth of field (thin lens: its lens, f-stop, sensor and focus,
-  which the guide render now writes into `seen.json`'s `camera` and the finish job carries), gives the brightest
+  which the guide render now writes into `seen.json`'s `camera` and the finish job carries; what the finish painted
+  nearer than the 3D, a bowl held out where the 3D's hands are empty, keeps the finish's own depth from Depth
+  Anything, so the focus needs torch), gives the brightest
   light its diffusion glow, and adds a vignette and grain. The look is `engines.ai_finish.composite` (a scene can
   set its own). `python -m engine composite`, and the `finish-check` workflow for every finish test, write
   `<finish>-composite.mp4` beside the finish with a before/after picture; `sequence-cut --composite` cuts the

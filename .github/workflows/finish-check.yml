@@ -13,6 +13,10 @@ on:
       tests:
         description: "Finish test ids, separated by spaces (ft-1-11-20261207-123622 ...)"
         required: true
+      camera:
+        description: "For tests whose finish job does not carry the 3D camera (made before it did): the camera as
+          JSON, seen.json's \"camera\" (its focus and air need it)"
+        default: ""
 permissions:
   contents: write                 # the reports go on the release finish-tests, beside the finishes
 jobs:
@@ -32,6 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TESTS: ${{ inputs.tests }}
+          CAMERA: ${{ inputs.camera }}
         run: |
           set -u
           mkdir -p checks
@@ -55,7 +60,7 @@ jobs:
               # The compositing pass (engine/composite.py): the finish photographed with its scene's look, by its
               # 3D camera (the job's, in the manifest), beside the finish: <finish>-composite.mp4 and a before/after.
               python -m engine composite --finish "$f" --guide "$guide" ${people:+--people "$people"} \
-                --camera "$d/in/manifest.json" ${shot:+--shot "$shot"} --out "${f%.mp4}-composite" || true
+                --camera "${CAMERA:-$d/in/manifest.json}" ${shot:+--shot "$shot"} --out "${f%.mp4}-composite" || true
               cat "${f%.mp4}-composite.json" 2>/dev/null || true
             done
             made=$(ls "$d/$t"-*-check.json "$d/$t"-*.png "$d/$t"-*-composite.mp4 "$d/$t"-*-composite-before-after.jpg \
