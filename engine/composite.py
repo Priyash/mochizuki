@@ -20,7 +20,10 @@ colour, light or focus.
                it; MAX_BLUR at most). The painted figures do not sit exactly on the 3D's (hair is fuller, a
                sleeve wider), and a blur by the 3D's depth softened what they paint past it, so the depth is
                first grown (by EDGE, and around the people by RAMP, fading): the background right around a
-               figure keeps nearly its focus, and goes soft a little further out.
+               figure keeps nearly its focus, and goes soft a little further out. And what the finish painted
+               nearer than the 3D (a bowl held out where the 3D's hands are empty) takes the finish's own depth
+               (Depth Anything, as finish_check's made-up check): blurred by the 3D's depth, it went soft as
+               the hills behind it. So focus needs the depth model; without it there is none.
     glow       diffusion (透過光): the brightest light blooms, in two sizes.
     vignette   the corners darken a little.
     grain      fine film grain, new each frame, `grain` levels (of 255) strong.
@@ -49,6 +52,10 @@ MAX_BLUR = 24.0         # the widest circle of confusion, in pixels at 720 lines
                         # this smears more than it focuses)
 EDGE = 0.01             # the guide grown by this share of the frame's height before the focus is measured
 RAMP = 0.03             # and around the people, their depth carried this far out and faded over as far again
+OPEN = 0.12             # the guide's grey up to which the camera sees sky or far set (finish_check.OPEN)
+NEARER = 0.2            # the finish's own depth is taken where it is nearer than the 3D's by this much (grey)
+LOOK_EVERY = 6          # frames between the depth model's looks at the finish; each serves the frames around it
+LOOK_SIZE = (640, 360)  # and the size it looks at
 GLOW_FROM = 0.65        # light above this (0-1) blooms
 GLOW_SIZES = ((0.012, 0.6), (0.05, 0.4))    # the bloom's two sizes (share of the frame's height) and weights
 LOOK = {"deflicker": 0.0, "key": 0.0, "air": 0.0, "focus": 0.0, "glow": 0.0, "vignette": 0.0, "grain": 0.0}
@@ -240,6 +247,26 @@ def air(f, g, near: float, far: float, half: float, colour) -> Any:
     return f + w[..., None].astype("float32") * (np.asarray(colour, dtype="float32") - f)
 
 
+def painted_nearer(est, g, people):
+    """The guide's grey (0-1) of what the finish painted nearer than the 3D, 0 elsewhere: the finish's own depth
+    (`est`, a depth model's disparity, no units) put on the guide's scale by two levels both agree on: the open
+    space's (the guide's grey under OPEN, the model's 10th percentile there) and the near things' (the 75th
+    percentile of the solid pixels in both), and kept where it is NEARER than the guide. None when the frame has
+    too little open or solid to measure."""
+    import numpy as np  # noqa: PLC0415
+    open_, solid = g <= OPEN, g > OPEN
+    if people is not None:
+        open_, solid = open_ & ~people, solid | people
+    if open_.mean() < 0.02 or solid.mean() < 0.01:
+        return None
+    lo, hi = float(np.quantile(est[open_], 0.10)), float(np.quantile(est[solid], 0.75))
+    g_lo, g_hi = float(np.median(g[open_])), float(np.quantile(g[solid], 0.75))
+    if hi - lo <= 1e-6:
+        return None
+    theirs = np.clip(g_lo + (est - lo) / (hi - lo) * (g_hi - g_lo), 0, 1)
+    return np.where(theirs - g > NEARER, theirs, 0.0).astype("float32")
+
+
 def held_depth(g, people, h: int):
     """The guide (uint8 [h, w]) as the focus measures it, 0-1: grown by EDGE, and the people's depth carried
     RAMP out from them and faded over RAMP again, so the background around a figure ramps from its focus."""
@@ -290,11 +317,12 @@ def grain(h: int, w: int, levels: float, k: int):
 # -- the shot -------------------------------------------------------------------------------------------------
 
 def composite(finish: Path, guide: Path, out: Path, look: dict, people: Path | None = None,
-              key: Path | None = None, camera: dict | None = None) -> dict:
+              key: Path | None = None, camera: dict | None = None, estimate=None) -> dict:
     """`finish` photographed with `look` (look_for), by its depth `guide` and its people pass: <out>.mp4, a
     picture of its middle frame before and after (<out>-before-after.jpg) and what was done
     (<out>.json). `key` is the scene's colour key (a frame or a still: the art board); `camera` the
-    3D camera (seen.json's "camera"), without which there is no focus and no air. Returns what was done."""
+    3D camera (seen.json's "camera"), without which there is no focus and no air; `estimate` a depth model
+    (finish_check.depth_anything()), without which there is no focus. Returns what was done."""
     import numpy as np  # noqa: PLC0415
     w, h, fps = _probe(finish)
     fin = _frames(finish, w, h, True)
@@ -340,7 +368,24 @@ def composite(finish: Path, guide: Path, out: Path, look: dict, people: Path | N
         if colour is not None:
             report["done"].append("air")
             report["air"] = {"colour": [round(c, 3) for c in colour], "half_m": look["air"], "near_far_m": near_far}
-    at = focus_at(cam, n) if look["focus"] > 0 and cam.get("dof") and near_far and cam.get("lens_mm") else []
+    lens_on = look["focus"] > 0 and cam.get("dof") and near_far and cam.get("lens_mm")
+    at = focus_at(cam, n) if lens_on and estimate is not None else []
+    if lens_on and estimate is None:
+        report["focus"] = {"skipped": "no depth model (torch and transformers) for what the finish painted nearer"}
+    nearer: dict[int, Any] = {}
+    if estimate is not None and (at or colour is not None):
+        from PIL import Image  # noqa: PLC0415
+        lw, lh = LOOK_SIZE
+        looks = list(range(0, n, LOOK_EVERY))
+        small = [np.asarray(Image.fromarray(fin[k]).resize((lw, lh), Image.BILINEAR)) for k in looks]
+        for k, e in zip(looks, estimate(small)):
+            gs = np.asarray(Image.fromarray(gd[k]).resize((lw, lh), Image.BILINEAR), dtype="float32") / 255.0
+            ps = (np.asarray(Image.fromarray(ppl[k].astype("uint8") * 255).resize((lw, lh), Image.NEAREST)) > 127
+                  if ppl is not None else None)
+            m = painted_nearer(np.asarray(e, dtype="float32"), gs, ps)
+            if m is not None and m.any():
+                nearer[k] = np.asarray(Image.fromarray(m, mode="F").resize((w, h), Image.BILINEAR), dtype="float32")
+        report["painted_nearer"] = {"looked_at": len(looks), "frames_with_some": len(nearer)}
     if at:
         report["done"].append("focus")
         report["focus"] = {"lens_mm": cam["lens_mm"], "fstop": cam["fstop"],
@@ -362,10 +407,12 @@ def composite(finish: Path, guide: Path, out: Path, look: dict, people: Path | N
         for k in range(n):
             f = steady(k)
             g = gd[k].astype("float32") / 255.0
+            if nearer:                                  # the nearest look at the finish's own depth
+                g = np.maximum(g, nearer[min(nearer, key=lambda j: abs(j - k))])
             if colour is not None and near_far:
                 f = air(f, g, near_far[0], near_far[1], float(look["air"]), colour)
             if at and near_far:
-                held = held_depth(gd[k], ppl[k] if ppl is not None else None, h)
+                held = held_depth((g * 255 + 0.5).astype("uint8"), ppl[k] if ppl is not None else None, h)
                 circle = blur_circle(distance(held, *near_far), at[k], cam, w) * float(look["focus"])
                 circle = np.minimum(circle, cap)
                 report["focus"]["widest_px"] = max(report["focus"]["widest_px"], round(float(circle.max()), 1))

@@ -258,9 +258,13 @@ def finish_check(args) -> int:
     return 0 if report["ok"] else 1
 
 
-def camera_of(path: Path) -> dict | None:
-    """The 3D camera in a guide's seen.json ({"camera": ...}) or a finish batch's manifest (its job's)."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+def camera_of(where: str | Path) -> dict | None:
+    """The 3D camera in a guide's seen.json ({"camera": ...}), a finish batch's manifest (its job's), or given
+    as JSON itself ({"lens_mm": ...}: for a finish made before its job carried the camera)."""
+    text = str(where).strip()
+    data = json.loads(text if text.startswith("{") else Path(text).read_text(encoding="utf-8"))
+    if "lens_mm" in data:
+        return data
     if isinstance(data.get("camera"), dict):
         return data["camera"]
     return next((j["camera"] for j in data.get("jobs", []) if isinstance(j.get("camera"), dict)), None)
@@ -278,12 +282,20 @@ def composite(p: Project, args) -> int:
             print(f"--set {kv}: the look's steps are {', '.join(cp.LOOK)}", file=sys.stderr)
             return 2
         look[name] = float(value)
-    camera = camera_of(Path(args.camera)) if args.camera else None
+    camera = camera_of(args.camera) if args.camera else None
     if camera is None and shot is not None:
         found = steps.guide_seen(p, shot.id).get("camera")
         camera = found if isinstance(found, dict) else None
+    estimate = None
+    if not args.no_depth and look["focus"] > 0:
+        from .finish_check import depth_anything  # noqa: PLC0415
+        try:
+            estimate = depth_anything()
+        except (ImportError, OSError) as e:          # no torch or transformers, or the model is out of reach
+            print(f"no depth model ({type(e).__name__}): no focus", file=sys.stderr)
     report = cp.composite(Path(args.finish), Path(args.guide), Path(args.out), look,
-                          Path(args.people) if args.people else None, Path(args.key) if args.key else None, camera)
+                          Path(args.people) if args.people else None, Path(args.key) if args.key else None, camera,
+                          estimate)
     print(f"{Path(args.finish).name}: {', '.join(report['done']) or 'nothing (every step is 0)'} "
           f"(scene {scene or '?'}{'' if camera else '; no camera, so no focus and no air'})")
     print(f"  {Path(args.out).with_suffix('.mp4')}\n  {Path(args.out).parent / report['picture']}")
@@ -338,7 +350,9 @@ def main(argv=None) -> int:
     a.add_argument("--out", required=True, help="<out>.mp4, <out>-before-after.jpg and <out>.json")
     a.add_argument("--shot", help="the shot: its scene's look, and its camera when there is no --camera")
     a.add_argument("--scene", help="the scene whose look to use (default: the shot's)")
-    a.add_argument("--camera", help="the 3D camera: the guide's seen.json or the finish batch's manifest.json")
+    a.add_argument("--camera", help="the 3D camera: the guide's seen.json, the finish batch's manifest.json, or the "
+                                    "camera itself as JSON")
+    a.add_argument("--no-depth", action="store_true", help="no depth model (it needs torch): no focus")
     a.add_argument("--key", help="the scene's colour key: a still or a frame of the scene")
     a.add_argument("--engine", default="ai_finish_720", help="the finish engine whose composite look is used")
     a.add_argument("--set", action="append", metavar="STEP=VALUE", help="this run only: a step's strength")
