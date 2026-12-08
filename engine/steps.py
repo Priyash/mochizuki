@@ -387,34 +387,61 @@ def _said(words: str, terms) -> bool:
     return any(re.search(rf"\b{re.escape(str(t).lower())}\b", words) for t in terms or [])
 
 
-def sheet_views(entry, words: str) -> list:
+def sheet_views(entry, words: str, facing: str | None = None) -> list:
     """The boxes a sheet is cut to for a shot (engines.ai_finish.crops): one box; or a list of views, each a
     box, used always, or {"box": [...], "match": [words]}, used when the shot's words say one of them (her
-    sheet's "laughing with flour on her nose" close-up for "Tsumugi laughing, flour on her nose"). In the
-    list's order; None (the whole sheet) when nothing is given or nothing applies."""
+    sheet's "laughing with flour on her nose" close-up for "Tsumugi laughing, flour on her nose"). A view may
+    say which way the character faces in it ("facing": ["side"], the sheet's profile): it is used when the
+    shot sees her that way (guide_seen's facing; none known: front), as an animator turns to the model sheet's
+    view that matches the drawing; if none fits, the views that say no way. In the list's order; None (the
+    whole sheet) when nothing is given or nothing applies. Seen from behind, no view at all ([]): given her
+    face for a back, the model put the face on someone else (1-11, 7 Dec: the grandmother came out with the
+    girl's face, and the girl, from behind, as a pot of rice)."""
+    if facing == "back":
+        return []
     if not entry:
         return [None]
     if _is_box(entry):
         return [entry]
-    out = [v if _is_box(v) else v["box"] for v in entry
-           if _is_box(v) or (isinstance(v, dict) and (not v.get("match") or _said(words, v["match"])))]
+
+    def fits(v, way: bool) -> bool:
+        if _is_box(v):
+            return True
+        if not isinstance(v, dict) or (v.get("match") and not _said(words, v["match"])):
+            return False
+        return not way or not v.get("facing") or (facing or "front") in v["facing"]
+    out = [v if _is_box(v) else v["box"] for v in entry if fits(v, True)]
+    if not any(isinstance(v, dict) and v.get("facing") and fits(v, True) for v in entry):
+        out = [v if _is_box(v) else v["box"] for v in entry if fits(v, True) and not (isinstance(v, dict)
+               and v.get("facing"))] or [v if _is_box(v) else v["box"] for v in entry if fits(v, False)]
     return out or [None]
 
 
-def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
-    """The stills a shot's finish is painted from: its subjects, characters first, at most max_refs. The
-    subjects are those its words name and everyone in its 3D render (finish_cast): a character the render
-    shows must be painted from her sheet. Never the style still: it is a whole scene, and its people are
-    not the film's cast. A character sheet is cut to its views for this shot (sheet_views), so the model
-    sees one person: her whole figure, and the close-up that fits the moment, whose details (flour on her
-    nose) are then hers from the first frame rather than added partway. Each subject's first view comes
-    before anyone's second, so a two-shot shows both people."""
-    crops = cfg.get("crops") or {}
+def finish_subjects(p: Project, s: Shot) -> list[Path]:
+    """The sheets a shot's finish is about: those its words name and everyone in its 3D render (finish_cast),
+    characters first; never the style still (a whole scene, whose people are not the film's cast)."""
     words = s.shot.lower()
     cast = [c for c in finish_cast(p, s) if not re.search(rf"\b{re.escape(c.lower())}\b", words)]
     named = replace(s, shot=f"{s.shot} {' '.join(cast)}") if cast else s
-    subjects = [r for r in p.refs_for(named, limit=len(p.references())) if not r.stem.lower().startswith("style")]
-    views = [[crop_ref(p, r, b) if b else r for b in sheet_views(crops.get(r.stem), words)] for r in subjects]
+    return [r for r in p.refs_for(named, limit=len(p.references())) if not r.stem.lower().startswith("style")]
+
+
+def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
+    """The stills a shot's finish is painted from: its subjects (finish_subjects), at most max_refs. A
+    character the render shows must be painted from her sheet. A character sheet is cut to its views for this
+    shot (sheet_views), so the model sees one person: her whole figure turned the way the camera sees her, and
+    the close-up that fits the moment, whose details (flour on her nose) are then hers from the first frame
+    rather than added partway. Each subject's first view comes before anyone's second, so a two-shot shows both
+    people. Someone seen from behind gets no still: the who line says how she looks."""
+    crops = cfg.get("crops") or {}
+    words = s.shot.lower()
+    way = guide_seen(p, s.id).get("facing")
+    facing: dict = way if isinstance(way, dict) else {}
+    views = []
+    for r in finish_subjects(p, s):
+        boxes = sheet_views(crops.get(r.stem), words, facing.get(r.stem.split("_")[0].lower()))
+        if boxes:
+            views.append([crop_ref(p, r, b) if b else r for b in boxes])
     out = [v[k] for k in range(max((len(v) for v in views), default=0)) for v in views if k < len(v)]
     return out[: int(cfg.get("max_refs", 2))]
 
@@ -458,7 +485,7 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:
     behind round to face the camera. A render from before the guides reported what they see keeps the
     scene's words."""
     who = cfg.get("who") or {}
-    names = dict.fromkeys(r.name.split(".")[0] for r in refs)
+    names = dict.fromkeys([r.name.split(".")[0] for r in refs] + [r.stem for r in finish_subjects(p, s)])
     people = "\n".join(who[n] for n in names if n in who)
     seen = guide_seen(p, s.id)
     if not seen:

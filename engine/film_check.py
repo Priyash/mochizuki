@@ -82,13 +82,17 @@ def _box(v: Any) -> bool:
     return 0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 - x + 1e-9 and 0 < h <= 1 - y + 1e-9
 
 
+FACINGS = ("front", "side")    # the ways a sheet's view can face (guide_seen's; from behind, a sheet gives none)
+
+
 def _view(v: Any) -> bool:
-    """One view of a sheet: a box, or {"box": [...], "match": [words], "name": "..."} (used when the shot's
-    words say one of the words)."""
+    """One view of a sheet: a box, or {"box": [...], "match": [words], "facing": [ways], "name": "..."} (used when
+    the shot's words say one of the words, and when the camera sees the character one of those ways)."""
     if _box(v):
         return True
-    return (isinstance(v, dict) and _box(v.get("box")) and set(v) <= {"box", "match", "name"}
+    return (isinstance(v, dict) and _box(v.get("box")) and set(v) <= {"box", "match", "name", "facing"}
             and isinstance(v.get("match", []), list) and all(isinstance(w, str) and w for w in v.get("match", []))
+            and isinstance(v.get("facing", []), list) and all(w in FACINGS for w in v.get("facing", []))
             and isinstance(v.get("name", ""), str))
 
 
