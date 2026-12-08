@@ -289,6 +289,16 @@ def test_the_stills_come_first_and_the_set_is_held_apart_from_the_people():
     assert torch.all(lat[2][3, :] == 0.9) and torch.all(lat[2][:, 3] == 0.9)   # the set beyond: held firmly
 
 
+def test_each_still_can_have_its_own_strength():
+    w, pipe = _worker(), _pipe()
+    per = (32 // 8 // 2) ** 2
+    s = w.vace_scale(pipe, 9, 2, 32, 32, 0.55, sheets=[0.8, 0.5])     # her sheet strong, the bowl's soft
+    assert torch.all(s[:, :per] == 0.8) and torch.all(s[:, per:2 * per] == 0.5) and torch.all(s[:, 2 * per:] == 0.55)
+    assert w.vace_scale(pipe, 9, 2, 32, 32, 0.55, sheets=[0.55, 0.55]) == 0.55      # all alike: one number
+    assert w.still_scales([0.8], 3, 0.55) == [0.8, 0.55, 0.55]          # a still past the list: as the guide
+    assert w.still_scales(None, 2, 0.55) == [0.55, 0.55] and w.still_scales(0.7, 2, 0.55) == [0.7, 0.7]
+
+
 def test_a_scale_per_token_reaches_the_model_and_one_value_makes_the_plain_frames():
     w = _worker()
 
@@ -343,6 +353,9 @@ def test_a_finish_holds_the_set_by_its_people_pass_in_every_clip(tmp_path, monke
     assert info["set_conditioning_scale"] == 1.0 and info["ref_conditioning_scale"] == 1.0
     assert 0.005 < info["people_share"] < 0.02                  # a 10 x 12 box in 128 x 128
     assert made["held.mp4"].shape == made["plain.mp4"].shape
+    scales.clear()
+    info = engine(set_conditioning_scale=1.0).run({**job, "ref_scales": [0.8]}, tmp_path, tmp_path / "own.mp4")
+    assert all(torch.all(x[:, :64] == 0.8) for x in scales) and info["ref_conditioning_scale"] == [0.8]
     scales.clear()
     del job["people"]                                           # a render from before the people pass
     engine(set_conditioning_scale=1.0).run(job, tmp_path, tmp_path / "old.mp4")

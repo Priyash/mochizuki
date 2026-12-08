@@ -152,7 +152,7 @@ def _finish_problems(engines: dict) -> list[str]:
                 out.append(f"{where}.light.{name}: '{hit}' names a thing, and a light line is said in every shot of "
                            "its scene: where the camera sees none, the finish paints one in (the frame's own words "
                            "name what is there)")
-        for key in ("ref_conditioning_scale", "set_conditioning_scale"):
+        for key in ("ref_conditioning_scale", "set_conditioning_scale", "prop_conditioning_scale"):
             v = fin.get(key)
             if v is not None and not (_number(v) and 0 < v <= 2):
                 out.append(f"{where}.{key}: must be null (as conditioning_scale) or a number above 0, at most 2")

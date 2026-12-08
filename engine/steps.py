@@ -530,8 +530,27 @@ def finish_spec(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH,
     camera = guide_seen(p, s.id).get("camera")
     if isinstance(camera, dict):                     # the 3D camera's lens and focus: the compositing pass's
         spec["camera"] = camera
+    scales = still_strengths(p, s, cfg, refs)
+    if scales:
+        spec["ref_scales"] = scales
     spec["key"] = _finish_key(p, s, idx, clip, engine, control)
     return spec
+
+
+def still_strengths(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> list[float] | None:
+    """Each still's strength in the finish, when props have their own (prop_conditioning_scale): a character's
+    sheet (its name starts with one of cgi.characters: tsumugi_ch1) at ref_conditioning_scale (null: the guide's
+    conditioning_scale), anything else's (a bowl, a house) at prop_conditioning_scale. As a layout sets a prop's
+    size and its sheet only its design, the 3D gives a prop its place and size and the still its look: at a
+    character's strength the bowl was pasted at its still's own size, as big as the grandmother, floating
+    beside her (1-11, 8 Dec). None while props have no strength of their own."""
+    prop = cfg.get("prop_conditioning_scale")
+    if prop is None or not refs:
+        return None
+    person = cfg.get("ref_conditioning_scale")
+    person = float(cfg.get("conditioning_scale", 1.0) if person is None else person)
+    cast = {str(c).lower() for c in (p.config.get("cgi", {}).get("characters") or {})}
+    return [person if r.name.split(".")[0].split("_")[0].lower() in cast else float(prop) for r in refs]
 
 
 def people_clip(p: Project, shot_id: str, clip: Path) -> Path | None:
