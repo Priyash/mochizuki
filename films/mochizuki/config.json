@@ -412,13 +412,14 @@
         "lantern": "a paper lantern",
         "pampas": "pampas grass in a vase",
         "dumplings": "white rice dumplings stacked on a stand",
-        "bowl": "a small ceramic bowl",
+        "bowl": "a hand-thrown rice bowl mended with gold",
         "cushion": "a floor cushion",
         "tray": "a lacquer tray"
       },
       "who": {
         "tsumugi_ch1": "Tsumugi, a seven-year-old girl: a short black bob with a straight-cut fringe, a round face with large dark eyes and rosy cheeks, an indigo sashiko-stitched cotton jacket with wide three-quarter sleeves over a cream crossed-collar top, dark cropped trousers, straw sandals.",
-        "sayo": "Sayo, a grandmother in her seventies: silver hair in a low bun, a weathered, deeply lined kind face, a plain faded indigo work kimono with its sleeves rolled back, a worn grey apron tied with a knotted rope sash."
+        "sayo": "Sayo, a grandmother in her seventies: silver hair in a low bun, a weathered, deeply lined kind face, a plain faded indigo work kimono with its sleeves rolled back, a worn grey apron tied with a knotted rope sash.",
+        "bowl_ch1": "The bowl: a hand-thrown rice bowl with an earthy brown and cream glaze, mended once: a single thin seam of bright gold kintsugi runs from its rim to its foot."
       },
       "composite": {
         "_note": "The compositing pass (engine/composite.py, 撮影): each finished shot photographed with its scene's look, by its 3D's depth and camera. look: deflicker (0-1), key (0-1: how far to the scene's colour key, given with --key), air (metres at which a surface keeps half its own light: aerial perspective), focus (times the 3D camera's own depth of field), glow (0-1: diffusion on the brightest light), vignette (0-1), grain (levels of 255). scenes: a scene's own values over look. 0 turns a step off. The finish itself is kept: the composite is a new clip beside it.",

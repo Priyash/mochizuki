@@ -311,6 +311,7 @@ def test_a_sheet_shows_each_character_the_way_the_camera_sees_her(tmp_path):
                     steps.crop_ref(proj, proj.ref_path("bowl_ch1"), cfg["crops"]["bowl_ch1"])]     # the bowl alone
     prompt = steps.finish_prompt(proj, s, cfg, refs)
     assert cfg["who"]["tsumugi_ch1"] in prompt and "Tsumugi is seen from behind." in prompt   # still said
+    assert cfg["who"]["bowl_ch1"] in prompt and "gold kintsugi" in prompt     # the sheet's note: its one gold seam
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.3, "sayo": 0.1, "tsumugi": 0.05,
                                                        "facing": {"sayo": "side", "tsumugi": "side"}}))
     side = {n: next(v["box"] for v in cfg["crops"][n] if v["name"] == "side") for n in ("sayo", "tsumugi_ch1")}
