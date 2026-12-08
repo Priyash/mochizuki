@@ -956,7 +956,8 @@ class WanFinish:
         guide = guide_frames(inputs / job["control"], total, w, h, fps)
         refs = [letterbox(inputs / r, w, h) for r in job.get("refs", [])[: int(c.get("max_refs", 2))]]
         steps = int(c.get("steps", 30))
-        held = {"guide": c.get("conditioning_scale", 1.0), "sheets": c.get("ref_conditioning_scale"),
+        held = {"guide": c.get("conditioning_scale", 1.0),         # a job's own strength per still comes first
+                "sheets": job.get("ref_scales") or c.get("ref_conditioning_scale"),
                 "setting": c.get("set_conditioning_scale")}
         people = None
         if held["setting"] is not None and job.get("people"):     # the set held apart from the people: their masks
@@ -1012,7 +1013,8 @@ class WanFinish:
         info = {"frames": int(full.shape[0]), "segments": segs, "fps": fps, "width": w, "height": h,
                 "seed": seed_for(job["key"]), "refs": len(refs)}
         if refs and held["sheets"] is not None:
-            info["ref_conditioning_scale"] = float(held["sheets"])
+            info["ref_conditioning_scale"] = still_scales(held["sheets"], len(refs), float(held["guide"])) \
+                if isinstance(held["sheets"], (list, tuple)) else float(held["sheets"])
         if people:
             info["set_conditioning_scale"] = float(held["setting"])
             info["people_share"] = round(float(np.mean([m.mean() for m in people])), 3)
@@ -1028,13 +1030,15 @@ def _image(arr):
     return Image.fromarray(arr)
 
 
-def vace_scale(pipe, frames: int, refs: int, w: int, h: int, guide: float, sheets: float | None = None,
+def vace_scale(pipe, frames: int, refs: int, w: int, h: int, guide: float, sheets=None,
                setting: float | None = None, people: list | None = None):
     """VACE's conditioning scale for one clip of `frames` frames with `refs` reference stills.
 
         guide    the 3D's hold on the people (and on everything, while `setting` is None or there is no mask)
         setting  its hold on everything else the camera sees: the set, the props, the sky
-        sheets   the reference stills' strength (None: as `guide`)
+        sheets   the reference stills' strength: one number for all, or one per still (a character's sheet
+                 strong for her face, a prop's weaker: at a character's strength the bowl was pasted at its
+                 still's own size, as big as the grandmother, floating beside her); None: as `guide`
         people   the clip's frames' masks of the people, h x w booleans (the guides' people pass)
 
     One number while they are all the same. Else a tensor, one scale per token: a soft guide on the people leaves
@@ -1043,14 +1047,24 @@ def vace_scale(pipe, frames: int, refs: int, w: int, h: int, guide: float, sheet
     3D has open sky and sea), and the sheets keep their faces and clothes. The pipeline takes a tensor whose first
     size is the VACE layers; the transformer multiplies each layer's hints, [batch, tokens, dim], by [tokens, 1]."""
     g = float(guide)
-    s = g if sheets is None or not refs else float(sheets)
+    s = still_scales(sheets, refs, g)
     st = g if setting is None or people is None else float(setting)
-    if s == g and st == g:
+    if all(x == g for x in s) and st == g:
         return guide
     return vace_scale_tokens(pipe, frames, refs, w, h, g, s, st, people if st != g else None)
 
 
-def vace_scale_tokens(pipe, frames: int, refs: int, w: int, h: int, guide: float, sheets: float,
+def still_scales(sheets, refs: int, guide: float) -> list[float]:
+    """Each of `refs` stills' strength: `sheets` one number for all, or a list (one per still; a still past its
+    end takes `guide`), or None (all `guide`)."""
+    if sheets is None:
+        return [guide] * refs
+    if isinstance(sheets, (list, tuple)):
+        return [float(sheets[i]) if i < len(sheets) and sheets[i] is not None else guide for i in range(refs)]
+    return [float(sheets)] * refs
+
+
+def vace_scale_tokens(pipe, frames: int, refs: int, w: int, h: int, guide: float, sheets,
                       setting: float | None = None, people: list | None = None):
     """vace_scale's tensor, [VACE layers, tokens, 1]. The sequence follows the pipeline: the stills first, a latent
     frame each, then the clip's frames (rounded to 4k + 1 as it rounds them) a latent frame per 4 after the first,
@@ -1071,7 +1085,8 @@ def vace_scale_tokens(pipe, frames: int, refs: int, w: int, h: int, guide: float
         theirs = people_tokens(people, n, tf, gh, gw)
         near, edge = _grown(theirs, 1), _grown(theirs, 2)
         clip = np.where(near, guide, np.where(edge, (guide + setting) / 2, setting)).astype("float32")
-    seq = np.concatenate([np.full(refs * gh * gw, sheets, dtype="float32"), clip.reshape(-1)])
+    per = np.repeat(np.asarray(still_scales(sheets, refs, guide), dtype="float32"), gh * gw)   # a still's tokens
+    seq = np.concatenate([per, clip.reshape(-1)])
     return torch.from_numpy(np.ascontiguousarray(np.broadcast_to(seq, (len(tc.vace_layers), seq.size)))).unsqueeze(-1)
 
 

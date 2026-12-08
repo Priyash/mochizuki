@@ -1455,3 +1455,22 @@ def test_two_chained_clips_pass_into_each_other_over_the_frames_they_share():
     w = _worker()
     old, new = np.zeros((5, 2, 2, 3), np.uint8), np.full((5, 2, 2, 3), 120, np.uint8)
     assert [int(f[0, 0, 0]) for f in w.crossfade(old, new)] == [20, 40, 60, 80, 100]
+
+
+def test_a_props_still_has_its_own_strength_and_a_characters_sheet_hers(tmp_path):
+    """A layout sets a prop's size, and its sheet only its design: at a character's strength the bowl's still
+    was pasted at its own size, as big as the grandmother, floating beside her (1-11, 8 Dec)."""
+    pytest.importorskip("PIL")
+    proj = copy_project(tmp_path)
+    s = proj.shot("1-11")
+    folder = cgi_config.work_dir(proj, cgi_config.settings(proj), "1-11")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.3, "sayo": 0.1, "tsumugi": 0.05,
+                                                       "facing": {"sayo": "front", "tsumugi": "back"}}))
+    cfg = steps.finish_config(proj)
+    refs = steps.finish_refs(proj, s, cfg)                     # her front, the bowl
+    assert steps.still_strengths(proj, s, cfg, refs) is None   # props have no strength of their own: as before
+    cfg = {**cfg, "ref_conditioning_scale": 0.8, "prop_conditioning_scale": 0.5}
+    assert steps.still_strengths(proj, s, cfg, refs) == [0.8, 0.5]
+    assert steps.still_strengths(proj, s, {**cfg, "ref_conditioning_scale": None}, refs) == [
+        float(cfg["conditioning_scale"]), 0.5]                 # the sheets as the guide, the bowl its own

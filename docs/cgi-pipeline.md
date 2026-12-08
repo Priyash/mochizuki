@@ -365,7 +365,8 @@ python -m engine cgi culture --chapter 1       # what the display rules change i
   the worker's `WanFinish`, guide passes from `render/blender/guides.py`; the first GPU test is in the README).
   Every guide comes with a people pass (each figure white, the rest black), so the finish can hold the 3D firmly
   on the set (`set_conditioning_scale`) and softly on the characters (`conditioning_scale`), and keep the sheets
-  at their own strength (`ref_conditioning_scale`). `python -m engine finish-check` (and the `finish-check`
+  at their own strength (`ref_conditioning_scale`), a prop's still at its own (`prop_conditioning_scale`: the 3D
+  gives a prop its size, its still only its look). `python -m engine finish-check` (and the `finish-check`
   workflow, for any finish test) checks a finished shot against its 3D: things made up where the 3D is open,
   pop-ins where it is still, and jumps where chained clips meet.
   A sequence is finished shot by shot: the finish-test workflow with `then` (the shots after this one) starts
