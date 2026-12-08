@@ -93,10 +93,12 @@ def _shift_srt(text: str, start: float, end: float) -> str:
 
 
 def cut(p: Project, spec: str, release, work: Path, engine: str = "ai_finish_720", control: str = "depth",
-        tests: list[str] | None = None, size: tuple[int, int] = (1280, 720), cgi_release=None) -> dict:
+        tests: list[str] | None = None, size: tuple[int, int] = (1280, 720), cgi_release=None,
+        composited: bool = False) -> dict:
     """The sequence `spec` names, written to work/seq-<first>-<last>-<UTC>.mp4 with its report (.json) and
     subtitles (.<language>.srt). `release`: the finish tests' (assets(), download()); `cgi_release`: the
-    chapter's 3D cut (cgi-chN), for the shots not finished yet, the dialogue and the subtitles."""
+    chapter's 3D cut (cgi-chN), for the shots not finished yet, the dialogue and the subtitles. `composited`:
+    a finish's composite (<finish>-composite.mp4, finish-check's: engine/composite.py) where it has one."""
     shots = shots_of(p, spec)
     chapters = sorted({s.chapter for s in shots})
     if len(chapters) != 1:
@@ -116,11 +118,14 @@ def cut(p: Project, spec: str, release, work: Path, engine: str = "ai_finish_720
         seg = work / f"{n:03d}_{s.id}.mp4"
         if s.id in chosen:
             name, test = chosen[s.id]
+            photographed = f"{name[:-4]}-composite.mp4"
+            check = f"{name[:-4]}-check.json"
+            if composited and photographed in assets:
+                name = photographed
             clip = work / name
             if not clip.exists():
                 release.download(assets[name], clip)
             _ff(["-i", str(clip), *_picture(w, h, s.seconds), str(seg)])
-            check = f"{name[:-4]}-check.json"
             entry = {"shot": s.id, "from": "finish", "test": test, "file": name,
                      "check": f"on the release: {check}" if check in assets else "not checked yet"}
         elif cg_cut.exists():
@@ -164,6 +169,7 @@ def cut(p: Project, spec: str, release, work: Path, engine: str = "ai_finish_720
         subtitles.append(mine.name)
     summary = {"sequence": out.name, "shots": [s.id for s in shots], "seconds": total, "size": f"{w}x{h}",
                "engine": engine, "guide": control, "finished": sum(1 for r in report if r["from"] == "finish"),
+               "composited": sum(1 for r in report if r.get("file", "").endswith("-composite.mp4")),
                "audio": audio, "subtitles": subtitles, "cut": report}
     out.with_suffix(".json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
     return {**summary, "file": str(out)}

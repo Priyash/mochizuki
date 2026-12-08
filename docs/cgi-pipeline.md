@@ -348,7 +348,17 @@ python -m engine cgi culture --chapter 1       # what the display rules change i
 * Physics for the chapter 4 action, where Blender's rigid bodies and low gravity do what video models cannot keep consistent.
 
 **Phase 3: finish.**
-* Compositing: bloom on the lanterns, film grain, glows.
+* Compositing (built: `engine/composite.py`, the 撮影 / satsuei pass): each finished shot photographed with its
+  scene's look, by its 3D. The finish paints every shot on its own and sharp everywhere (its guides are), so this
+  pass steadies its colour over time, moves it part of the way to the scene's colour key (the art board every
+  background of a location is painted from), lays aerial perspective by real distance (the depth guide and the
+  3D's near and far), puts back the 3D camera's own depth of field (thin lens: its lens, f-stop, sensor and focus,
+  which the guide render now writes into `seen.json`'s `camera` and the finish job carries), gives the brightest
+  light its diffusion glow, and adds a vignette and grain. The look is `engines.ai_finish.composite` (a scene can
+  set its own). `python -m engine composite`, and the `finish-check` workflow for every finish test, write
+  `<finish>-composite.mp4` beside the finish with a before/after picture; `sequence-cut --composite` cuts the
+  composites. There is no light wrap: the painted figures do not sit exactly on the 3D's, and a matte-driven wrap
+  drew a second outline.
 * An optional AI pass on hero shots, conditioned on our own depth or lines (built: `engines.ai_finish`,
   the worker's `WanFinish`, guide passes from `render/blender/guides.py`; the first GPU test is in the README).
   Every guide comes with a people pass (each figure white, the rest black), so the finish can hold the 3D firmly

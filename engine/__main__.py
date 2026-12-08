@@ -233,7 +233,7 @@ def sequence_cut(p: Project, args) -> int:
         return 2
     tests = [x.strip() for x in (args.tests or "").split(",") if x.strip()] or None
     r = sequence.cut(p, args.shots, Release(repo, tag=sequence.FINISHES), Path(args.work), args.engine, args.control,
-                     tests, cgi_release=Release(repo, tag=f"cgi-ch{shots[0].chapter}"))
+                     tests, cgi_release=Release(repo, tag=f"cgi-ch{shots[0].chapter}"), composited=args.composite)
     if args.upload:
         rel = Release(repo, tag=sequence.FINISHES)
         out = Path(r["file"])
@@ -256,6 +256,38 @@ def finish_check(args) -> int:
     for pic in report["pictures"]:
         print(f"  {Path(args.out).parent / pic}")
     return 0 if report["ok"] else 1
+
+
+def camera_of(path: Path) -> dict | None:
+    """The 3D camera in a guide's seen.json ({"camera": ...}) or a finish batch's manifest (its job's)."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data.get("camera"), dict):
+        return data["camera"]
+    return next((j["camera"] for j in data.get("jobs", []) if isinstance(j.get("camera"), dict)), None)
+
+
+def composite(p: Project, args) -> int:
+    """`composite`: a finished shot photographed with its scene's look, by its 3D (engine/composite.py)."""
+    from . import composite as cp  # noqa: PLC0415
+    shot = p.shot(args.shot) if args.shot else None
+    scene = args.scene or (p.scene_of(shot)[0] if shot else None)
+    look = cp.look_for(steps.finish_config(p, args.engine), scene)
+    for kv in args.set or []:
+        name, _, value = kv.partition("=")
+        if name not in cp.LOOK:
+            print(f"--set {kv}: the look's steps are {', '.join(cp.LOOK)}", file=sys.stderr)
+            return 2
+        look[name] = float(value)
+    camera = camera_of(Path(args.camera)) if args.camera else None
+    if camera is None and shot is not None:
+        found = steps.guide_seen(p, shot.id).get("camera")
+        camera = found if isinstance(found, dict) else None
+    report = cp.composite(Path(args.finish), Path(args.guide), Path(args.out), look,
+                          Path(args.people) if args.people else None, Path(args.key) if args.key else None, camera)
+    print(f"{Path(args.finish).name}: {', '.join(report['done']) or 'nothing (every step is 0)'} "
+          f"(scene {scene or '?'}{'' if camera else '; no camera, so no focus and no air'})")
+    print(f"  {Path(args.out).with_suffix('.mp4')}\n  {Path(args.out).parent / report['picture']}")
+    return 0
 
 
 def main(argv=None) -> int:
@@ -298,6 +330,18 @@ def main(argv=None) -> int:
     a.add_argument("--people", help="its people pass (<shot>.people.mp4): the people are left out of the pop-ins")
     a.add_argument("--out", required=True, help="where the report goes: <out>-check.json and its pictures")
     a.add_argument("--no-depth", action="store_true", help="leave out the made-up check (it needs torch)")
+    a = sub.add_parser("composite", help="a finished shot photographed (撮影): its scene's colour key, the air, "
+                                         "the 3D camera's focus, glow, vignette and grain, by its 3D")
+    a.add_argument("--finish", required=True, help="the finished clip")
+    a.add_argument("--guide", required=True, help="its depth guide (<shot>.depth.mp4)")
+    a.add_argument("--people", help="its people pass (<shot>.people.mp4): left out of the deflicker")
+    a.add_argument("--out", required=True, help="<out>.mp4, <out>-before-after.jpg and <out>.json")
+    a.add_argument("--shot", help="the shot: its scene's look, and its camera when there is no --camera")
+    a.add_argument("--scene", help="the scene whose look to use (default: the shot's)")
+    a.add_argument("--camera", help="the 3D camera: the guide's seen.json or the finish batch's manifest.json")
+    a.add_argument("--key", help="the scene's colour key: a still or a frame of the scene")
+    a.add_argument("--engine", default="ai_finish_720", help="the finish engine whose composite look is used")
+    a.add_argument("--set", action="append", metavar="STEP=VALUE", help="this run only: a step's strength")
     a = sub.add_parser("sequence-cut", help="shots one after another in their newest AI finishes (the release "
                                             "finish-tests), under the chapter's dialogue; a shot not finished "
                                             "yet keeps its 3D render")
@@ -306,6 +350,8 @@ def main(argv=None) -> int:
     a.add_argument("--engine", default="ai_finish_720", help="the finish engine whose clips are cut")
     a.add_argument("--control", default="depth", help="the guide those finishes were made from")
     a.add_argument("--work", default="sequence", help="where the cut and its parts are made")
+    a.add_argument("--composite", action="store_true", help="each finish's composite (finish-check's, 撮影) where "
+                                                            "it has one")
     a.add_argument("--upload", action="store_true", help="put the sequence, its report and subtitles on the "
                                                          "release finish-tests")
     a = sub.add_parser("colab-smoke", help="the Colab round trip on a free CPU VM: no GPU, no units")
@@ -473,6 +519,8 @@ def main(argv=None) -> int:
         return finish_check(args)
     if args.cmd == "sequence-cut":
         return sequence_cut(p, args)
+    if args.cmd == "composite":
+        return composite(p, args)
     if args.cmd in ("colab-runner", "colab-test", "colab-smoke", "colab-gpus", "colab-sweep"):
         from .log import set_file  # noqa: PLC0415
         from .providers import colab as cb  # noqa: PLC0415

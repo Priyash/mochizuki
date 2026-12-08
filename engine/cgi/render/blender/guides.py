@@ -171,6 +171,29 @@ def depth_range(scene, first: int, last: int) -> tuple[float, float]:
     return near, max(near * 1.5, hi * 1.05)
 
 
+def lens(scene, first: int, last: int, near: float | None, far: float | None, used: bool) -> dict:
+    """The shot's camera as the compositing pass needs it to put back the focus the guides leave out (they
+    are sharp everywhere): its lens, f-stop and sensor, whether its depth of field is on (`used`: the guides
+    turn it off before this is asked), how far its focus is at the first, middle and last frames, and the
+    depth guide's near and far, in metres."""
+    cam = scene.camera
+    data = cam.data
+    focus = []
+    for f in sorted({first, (first + last) // 2, last}):
+        scene.frame_set(f)
+        bpy.context.view_layer.update()
+        m = cam.matrix_world
+        fwd = m.to_quaternion() @ Vector((0.0, 0.0, -1.0))
+        ob = data.dof.focus_object
+        z = (ob.matrix_world.translation - m.translation).dot(fwd) if ob is not None else data.dof.focus_distance
+        focus.append([f, round(max(float(z), 0.05), 3)])
+    out = {"lens_mm": round(float(data.lens), 2), "fstop": round(float(data.dof.aperture_fstop), 2),
+           "sensor_mm": round(float(data.sensor_width), 2), "dof": bool(used), "focus_m": focus}
+    if near is not None and far is not None:
+        out["near_far_m"] = [round(near, 3), round(far, 3)]
+    return out
+
+
 def _render_frames(out: str, first: int, last: int, say, name: str) -> None:
     os.makedirs(out, exist_ok=True)
     sc = bpy.context.scene
@@ -241,9 +264,13 @@ def render_guides(plan: dict, say) -> None:
     for o in lights:                       # a guide is all emission: lights would only cost shadow maps
         o.hide_render = True
     try:
-        say("guide.seen", "", seen=seen(sc, first, last))
-        if "depth" in wanted:
-            near, far = depth_range(sc, first, last)
+        near, far = depth_range(sc, first, last) if "depth" in wanted else (None, None)
+        looked = seen(sc, first, last)
+        if sc.camera is not None and sc.camera.type == "CAMERA":
+            used = next((u for c, u in dof if c == sc.camera.data), False)
+            looked["camera"] = lens(sc, first, last, near, far, used)
+        say("guide.seen", "", seen=looked)
+        if "depth" in wanted and near is not None and far is not None:
             inks = [m for o in _meshes() for m in o.modifiers if m.type == "SOLIDIFY" and m.name == INK]
             for m in inks:                                  # the ink shell would only thicken each shape
                 m.show_render = False

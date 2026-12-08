@@ -2,8 +2,10 @@
 # named, its finishes and its depth guide come from the release finish-tests, and engine/finish_check.py looks for
 # things made up where the 3D is open (the finish's own depth, from Depth Anything V2 Small on the CPU, against the
 # 3D's), pop-ins where the 3D is still and jumps. Each report and its pictures go on the release beside the test's
-# finishes (<finish>-check.json, -made-up.png, -pop-in.png, -seam.png), and in the run's artifact. It spends
-# nothing: no GPU, no units. finish-test starts it for each test whose finishes reach the release.
+# finishes (<finish>-check.json, -made-up.png, -pop-in.png, -seam.png), and in the run's artifact. Each finish is
+# then composited (engine/composite.py: its scene's look, by its 3D camera) into <finish>-composite.mp4, with a
+# before/after picture, beside it; the finish itself is kept. It spends nothing: no GPU, no units. finish-test
+# starts it for each test whose finishes reach the release.
 name: finish-check
 on:
   workflow_dispatch:
@@ -42,14 +44,22 @@ jobs:
             guide=$(ls "$d"/in/*.depth.mp4 2>/dev/null | head -1)
             people=$(ls "$d"/in/*.people.mp4 2>/dev/null | head -1)
             if [ -z "$guide" ]; then echo "$t: no depth guide in its inputs"; continue; fi
+            shot=$(python -c "import json, sys; print(json.load(open(sys.argv[1]))['jobs'][0]['shot_id'])" \
+                   "$d/in/manifest.json" 2>/dev/null || true)
             for f in "$d/$t"-*.mp4; do
-              case "$f" in *-side.mp4|*-preview-*) continue ;; esac
+              case "$f" in *-side.mp4|*-preview-*|*-composite.mp4) continue ;; esac
               python -m engine finish-check --finish "$f" --guide "$guide" ${people:+--people "$people"} \
                 --out "${f%.mp4}" || true
               python -c "import json, sys; r = json.load(open(sys.argv[1])); r.pop('pictures', None); print(json.dumps(r))" \
                 "${f%.mp4}-check.json" || true          # the report in the log too: it is read where artifacts are not
+              # The compositing pass (engine/composite.py): the finish photographed with its scene's look, by its
+              # 3D camera (the job's, in the manifest), beside the finish: <finish>-composite.mp4 and a before/after.
+              python -m engine composite --finish "$f" --guide "$guide" ${people:+--people "$people"} \
+                --camera "$d/in/manifest.json" ${shot:+--shot "$shot"} --out "${f%.mp4}-composite" || true
+              cat "${f%.mp4}-composite.json" 2>/dev/null || true
             done
-            made=$(ls "$d/$t"-*-check.json "$d/$t"-*.png 2>/dev/null || true)
+            made=$(ls "$d/$t"-*-check.json "$d/$t"-*.png "$d/$t"-*-composite.mp4 "$d/$t"-*-composite-before-after.jpg \
+                      "$d/$t"-*-composite.json 2>/dev/null || true)
             if [ -n "$made" ]; then gh release upload finish-tests $made --clobber; fi
           done
       - uses: actions/upload-artifact@v7
@@ -58,3 +68,4 @@ jobs:
           path: |
             checks/**/*-check.json
             checks/**/*.png
+            checks/**/*-before-after.jpg
