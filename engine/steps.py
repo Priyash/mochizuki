@@ -527,6 +527,9 @@ def finish_spec(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH,
     people = people_clip(p, s.id, clip)
     if people is not None:                           # where the people are: the worker holds the 3D on the rest
         spec["people"] = p.rel(people)
+    camera = guide_seen(p, s.id).get("camera")
+    if isinstance(camera, dict):                     # the 3D camera's lens and focus: the compositing pass's
+        spec["camera"] = camera
     spec["key"] = _finish_key(p, s, idx, clip, engine, control)
     return spec
 

@@ -105,3 +105,10 @@ def test_a_sequence_cuts_finishes_and_3d_renders_under_the_chapters_dialogue(tmp
     frames = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", "2", "-i", str(out), "-frames:v", "1", "-f",
                              "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
     assert frames[0] > 200 and frames[1] < 60                      # 1-04 in its newer (red) finish
+    composite = finishes.dir / "ft-1-04-20261208-100000-ai_finish_720-depth-composite.mp4"
+    _clip(composite, "yellow", 6.04)                                # finish-check's composite of that finish
+    assert sequence.cut(p, "1-04..1-06", finishes, tmp_path / "seq2", size=(320, 180),
+                        cgi_release=cgi)["cut"][0]["file"].endswith("-depth.mp4")   # only when asked
+    r = sequence.cut(p, "1-04..1-06", finishes, tmp_path / "seq3", size=(320, 180), cgi_release=cgi, composited=True)
+    assert r["composited"] == 1 and r["cut"][0]["file"] == composite.name
+    assert r["cut"][0]["check"] == "not checked yet" and r["cut"][2]["file"].endswith("-depth.mp4")

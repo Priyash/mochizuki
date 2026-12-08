@@ -522,10 +522,16 @@ def test_guides_render_sharp_on_black_and_put_the_scene_back(tmp_path):
     assert r["after"] == [50, 16]                                      # the shot's own settings back
     assert r["dof"] is True and r["lamp"] is False and r["world_back"] and r["view"] != "Raw"
     looked = dict(r["said"])["guide.seen"]["seen"]                  # the box fills the middle, the sky the rest
-    shares = {k: v for k, v in looked.items() if k != "facing"}
+    shares = {k: v for k, v in looked.items() if k not in ("facing", "camera")}
     assert set(shares) == {"box", "sky", "pat", "kim"} and 0 < looked["box"] < 1
     assert abs(sum(shares.values()) - 1) < 0.01
     assert looked["facing"] == {"pat": "front", "kim": "back"}       # which way each head is turned
+    lens = looked["camera"]                                          # for the compositing pass's focus and air
+    assert {k: lens[k] for k in ("lens_mm", "fstop", "sensor_mm", "dof")} == {"lens_mm": 50.0, "fstop": 2.8,
+                                                                               "sensor_mm": 36.0, "dof": True}
+    assert lens["focus_m"] == [[1, 10.0]]                            # no focus object: its focus distance
+    near, far = lens["near_far_m"]
+    assert 3.5 < near < 4.5 < 5 < far                                # the heads at about 4 m, the box at 5
 
 
 @needs_ffmpeg

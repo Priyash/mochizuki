@@ -13,6 +13,10 @@ on:
       tests:
         description: "Only these finish tests, comma-separated (empty: each shot's newest)"
         default: ""
+      composite:
+        description: "Each finish's composite (finish-check's, engine/composite.py) where it has one"
+        type: boolean
+        default: false
 permissions:
   contents: write                 # the sequence goes on the release finish-tests
 jobs:
@@ -30,9 +34,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHOTS: ${{ inputs.shots }}
           TESTS: ${{ inputs.tests }}
+          COMPOSITE: ${{ inputs.composite }}
         run: |
           if ! [[ "$SHOTS" =~ ^[0-9]+-[0-9]+((\.\.|,)[0-9]+-[0-9]+)*$ ]]; then echo "not shots: $SHOTS"; exit 2; fi
-          python -m engine sequence-cut "$SHOTS" ${TESTS:+--tests "$TESTS"} --upload | tee sequence.txt
+          extra=""
+          if [ "$COMPOSITE" = "true" ]; then extra="--composite"; fi
+          python -m engine sequence-cut "$SHOTS" ${TESTS:+--tests "$TESTS"} $extra --upload | tee sequence.txt
       - name: Summary
         if: always()
         run: |
