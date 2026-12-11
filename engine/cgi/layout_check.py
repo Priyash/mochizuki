@@ -48,7 +48,8 @@ def built() -> frozenset[str]:
     for node in ast.parse(src).body:
         if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)
                 and any(getattr(t, "id", "") == "BUILDERS" for t in node.targets)):
-            return frozenset(k.value for k in node.value.keys if isinstance(k, ast.Constant))
+            return frozenset(k.value for k in node.value.keys
+                             if isinstance(k, ast.Constant) and isinstance(k.value, str))
     return frozenset()
 
 
