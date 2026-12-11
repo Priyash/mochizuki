@@ -11,6 +11,7 @@ from engine.cgi import plan as planner
 from engine.cgi.acting import direction as dirn
 from engine.cgi.acting import holds
 from engine.cgi.config import settings, work_dir
+from engine.cgi.staging import figure
 
 WORDS = dirn.PROP_WORDS
 
@@ -161,3 +162,43 @@ def test_a_prop_with_no_3d_model_is_a_note_and_clothes_and_black_frames_are_no_p
     assert (radio.kind, radio.subject, radio.stops) == ("unbuilt", "radio", False) and "props.py" in radio.message
     assert lc.check(proj, shots=["1-01", "5-14"]) == []                 # a black frame; a jacket she wears
     assert {"bowl", "mallet", "shoji"} <= lc.built()                    # read from the Blender builders' source
+
+
+def test_the_arms_move_with_the_bowl_and_both_hold_it_for_a_moment(proj):
+    pl = planner.build(proj, "1-11", size=(320, 180))
+    chars = {c["name"]: c for c in pl["characters"]}
+    bowl = next(x for x in pl["props"] if x["kind"] == "bowl")
+    fps = pl["fps"]
+
+    def wrists(who, t):
+        c = chars[who]
+        f = int(t * fps)
+        return [figure.to_world(c["arms"][side][f][3:], c["at"], c["yaw"]) for side in ("L", "R")]
+
+    def on_bowl(who, t, near=0.16):
+        at = bowl["motion"][int(t * fps)]["at"]
+        centre = [at[0], at[1], at[2] + planner.PROP_CENTRE["bowl"]]
+        return all(math.dist(w, centre) < near for w in wrists(who, t))
+    assert set(chars["sayo"]["arms"]) == {"L", "R"} and len(chars["sayo"]["arms"]["L"]) == pl["frames"]
+    assert on_bowl("sayo", 0.5) and not on_bowl("tsumugi", 0.5)          # hers to begin with
+    assert on_bowl("sayo", 3.1, 0.3) and on_bowl("tsumugi", 3.1, 0.3)    # a moment where both have it
+    assert on_bowl("tsumugi", 5.0) and not on_bowl("sayo", 5.0)          # the child's after
+    rest = figure.skeleton(chars["sayo"]["height"], 78, "standing")["joints"]
+    assert chars["sayo"]["arms"]["L"][-1][3:] == [round(x, 4) for x in rest["wrist_L"]]   # her arms down again
+    j = chars["sayo"]["figure"]["joints"]
+    for f in range(0, pl["frames"], 7):                                  # the bones keep their lengths
+        e, w = chars["sayo"]["arms"]["L"][f][:3], chars["sayo"]["arms"]["L"][f][3:]
+        assert abs(math.dist(j["shoulder_L"], e) - math.dist(j["shoulder_L"], j["elbow_L"])) < 0.005
+        assert abs(math.dist(e, w) - math.dist(j["elbow_L"], j["wrist_L"])) < 0.005
+
+
+def test_a_held_prop_her_body_would_hide_is_cheated_to_the_camera(proj):
+    pl = planner.build(proj, "1-11", size=(320, 180))
+    chars = {c["name"]: c for c in pl["characters"]}
+    assert set(pl["presented"]) == {"tsumugi"}                           # seen from behind, holding it in front
+    bowl = next(x for x in pl["props"] if x["kind"] == "bowl")
+    end = bowl["motion"][-1]["at"]
+    locs = [pl["camera"]["keys"][0]["loc"], pl["camera"]["keys"][-1]["loc"]]
+    assert not any(planner.occludes(b, r, loc, end, 0.06) for b, r in planner.body_spheres(chars["tsumugi"])
+                   for loc in locs)                                      # now the camera sees it
+    assert "present" not in chars["sayo"]                                # she faces the camera: nothing to cheat

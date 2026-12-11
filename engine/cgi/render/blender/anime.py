@@ -411,6 +411,7 @@ def figure(kit: props.Kit, c: dict, frames: int):
     verts = [hem, j["pelvis"], j["waist"], j["chest"], j["neck"],
              j["shoulder_L"], j["elbow_L"], j["wrist_L"], j["shoulder_R"], j["elbow_R"], j["wrist_R"]]
     edges = [(0, 1), (1, 2), (2, 3), (3, 4), (3, 5), (5, 6), (6, 7), (3, 8), (8, 9), (9, 10)]
+    moving = c.get("arms")                                  # arms that hold, take and give: built apart, keyed
     if kid:
         radii = [r(0.46, 0.36), r(0.4, 0.31), r(0.36, 0.28), r(0.4, 0.3), r(0.18, 0.16),
                  r(0.15), r(0.125), r(0.13), r(0.15), r(0.125), r(0.13)]
@@ -420,7 +421,12 @@ def figure(kit: props.Kit, c: dict, frames: int):
     else:
         radii = [r(0.5, 0.38), r(0.46, 0.33), r(0.38, 0.28), r(0.47, 0.33), r(0.16, 0.14),
                  r(0.16), r(0.13), r(0.135), r(0.16), r(0.13), r(0.135)]
-    skin_body(f"{name}.jacket", verts, edges, radii, jacket, root)
+    if moving:                                              # the jacket to the shoulders; the sleeves move
+        keep = [0, 1, 2, 3, 4, 5, 8]
+        skin_body(f"{name}.jacket", [verts[i] for i in keep], [(0, 1), (1, 2), (2, 3), (3, 4), (3, 5), (3, 6)],
+                  [radii[i] for i in keep], jacket, root)
+    else:
+        skin_body(f"{name}.jacket", verts, edges, radii, jacket, root)
     legs = [
         j["pelvis"] + Vector((0, 0, -0.05 * H)),
         j["hip_L"],
@@ -454,15 +460,18 @@ def figure(kit: props.Kit, c: dict, frames: int):
               [r(0.12 if kid else 0.095), r(0.11 if kid else 0.09)], skin_m, root, levels=1)
     for side in ("L", "R"):
         wr, el = j[f"wrist_{side}"], j[f"elbow_{side}"]
-        d = (wr - el).normalized()
         sx = 1 if side == "L" else -1
+        hand_parent = root
+        if moving:
+            hand_parent, el, wr = _moving_arm(name, side, j, moving[side], radii, jacket, root, frames)
+        d = (wr - el).normalized()
         across = d.cross(Vector((0, 0, 1)))
         across = across.normalized() if across.length > 1e-4 else Vector((sx, 0, 0))
         palm = wr + d * 0.16 * H
         tip = wr + d * 0.36 * H + Vector((0, 0, -0.03 * H))
         thumb = palm + across * (sx * 0.08 * H) + d * 0.06 * H
         skin_body(f"{name}.hand{side}", [wr - d * 0.04 * H, palm, tip, thumb], [(0, 1), (1, 2), (1, 3)],
-                  [r(0.055, 0.045), r(0.075, 0.04), r(0.055, 0.03), r(0.028)], skin_m, root, levels=2)
+                  [r(0.055, 0.045), r(0.075, 0.04), r(0.055, 0.03), r(0.028)], skin_m, hand_parent, levels=2)
         an, toe = j[f"ankle_{side}"], j[f"toe_{side}"]
         skin_body(f"{name}.foot{side}", [an + Vector((0, 0, 0.03 * H)), toe], [(0, 1)],
                   [r(0.085, 0.07), r(0.075, 0.05)], white, root, levels=2)
@@ -491,6 +500,38 @@ def figure(kit: props.Kit, c: dict, frames: int):
         if ob.type == "MESH":                             # a toon face shadowing itself turns to grain
             ob.visible_shadow = False
     return root
+
+
+def _moving_arm(name: str, side: str, j: dict, track: list, radii: list, mat, root, frames: int):
+    """One arm in two keyed pieces, as the plan's arm track has it ([elbow, wrist] per frame, figure space): the
+    upper sleeve turns at the shoulder, the forearm follows the elbow and turns there. Each piece is built along
+    its own +Z, so a turn of +Z onto the bone poses it. Returns the forearm (the hand's parent) and the elbow and
+    wrist the hand is built on, in the forearm's own space."""
+    k = 5 if side == "L" else 8                            # the sleeve's radii: shoulder, elbow, wrist
+    sh = j[f"shoulder_{side}"]
+    upper = (j[f"elbow_{side}"] - sh).length
+    fore = (j[f"wrist_{side}"] - j[f"elbow_{side}"]).length
+    up_ob = skin_body(f"{name}.sleeve{side}", [Vector((0, 0, 0)), Vector((0, 0, upper))], [(0, 1)],
+                      [radii[k], radii[k + 1]], mat, root)
+    fo_ob = skin_body(f"{name}.forearm{side}", [Vector((0, 0, 0)), Vector((0, 0, fore))], [(0, 1)],
+                      [radii[k + 1], radii[k + 2]], mat, root)
+    for ob in (up_ob, fo_ob):
+        ob.rotation_mode = "QUATERNION"
+    up_ob.location = sh
+    last = None
+    for f in range(min(frames, len(track))):
+        el, wr = Vector(track[f][:3]), Vector(track[f][3:])
+        pose = tuple(round(x, 4) for x in track[f])
+        if pose == last and f + 1 < frames:
+            continue
+        up_ob.rotation_quaternion = (el - sh).to_track_quat("Z", "Y")
+        fo_ob.location = el
+        fo_ob.rotation_quaternion = (wr - el).to_track_quat("Z", "Y")
+        up_ob.keyframe_insert("rotation_quaternion", frame=f + 1)
+        fo_ob.keyframe_insert("location", frame=f + 1)
+        fo_ob.keyframe_insert("rotation_quaternion", frame=f + 1)
+        last = pose
+    return fo_ob, Vector((0, 0, 0)), Vector((0, 0, fore))
 
 
 def _face(kit, c, lk, head: Head, head_ob, H: float, f: dict, frames: int, band: str):

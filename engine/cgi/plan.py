@@ -329,13 +329,11 @@ PICK_SECONDS = 0.5       # a prop picked up goes from its place in the set to th
 
 def hand_spot(c: dict, side: str = "") -> list[float]:
     """Where a prop held by `c` sits: on the hands, or, with two props in them, one in each (side "L" or "R":
-    HELD_APART to that side)."""
+    HELD_APART to that side); moved to where the camera sees it if her body would hide it (present_to_camera)."""
     w = figure.to_world(c["figure"]["hands"], c["at"], c["yaw"]) if c.get("figure") else hands_point(c)
-    if side:
-        f = layout.facing_vec(c["yaw"])
-        k = HELD_APART if side == "L" else -HELD_APART
-        w = [w[0] - f[1] * k, w[1] + f[0] * k, w[2]]
-    return [w[0], w[1], w[2] - HELD_DROP]
+    f = layout.facing_vec(c["yaw"])
+    k = (HELD_APART if side == "L" else -HELD_APART if side else 0.0) + c.get("present", [0.0, 0.0])[0]
+    return [w[0] - f[1] * k, w[1] + f[0] * k, w[2] - HELD_DROP + c.get("present", [0.0, 0.0])[1]]
 
 
 def held_keys(acts: list[dict], spot, rest: list[float], seconds: float) -> list[tuple[float, list[float]]]:
@@ -391,7 +389,7 @@ def held_motion(props: dict, chars: dict, d, frames: int, fps: int) -> dict[str,
             side = ("L", "R")[mine.index(prop) % 2] if len(mine) > 1 else ""
             return hand_spot(chars[who], side)
 
-        keys = held_keys(acts, spot, list(pr["at"]), seconds)
+        keys = held_keys(acts, spot, list(pr.setdefault("rest", list(pr["at"]))), seconds)
         motion: list[dict[str, Any]] = []
         for f in range(frames):
             t = f / fps
@@ -408,6 +406,121 @@ def held_motion(props: dict, chars: dict, d, frames: int, fps: int) -> dict[str,
         pr["held"] = [{k: v for k, v in a.items() if k != "prop"} for a in acts]
         out[prop] = acts
     return out
+
+
+PRESENT_STEPS = [(0.0, 0.0), (0.1, 0.0), (0.0, 0.1), (0.1, 0.1), (0.2, 0.1), (0.2, 0.2), (0.3, 0.2), (0.3, 0.3)]
+                         # (to the side, up), metres: a held prop is moved the least that shows it to the camera
+
+
+def body_spheres(c: dict) -> list[tuple[list[float], float]]:
+    """A character's body as spheres along the spine, for what it hides from the camera."""
+    fig = c.get("figure")
+    if not fig:
+        h = head_point(c)
+        return [(h, 0.13), ([h[0], h[1], h[2] - 0.3 * c["height"] / 1.45], 0.2)]
+    width = 0.5 * fig["H"] * (2.2 if fig.get("age", 30) <= 8 else 2.0)
+    return [(figure.to_world(fig["joints"][k], c["at"], c["yaw"]), width) for k in ("neck", "chest", "waist", "pelvis")]
+
+
+def present_to_camera(props: dict, chars: dict, cam: dict, d, frames: int, fps: int) -> dict[str, list[float]]:
+    """A held prop that its holder's own body would hide from the camera (a child seen from behind, holding the
+    bowl in front of her) is moved the least, out to the side the camera is on and up, that shows it: a layout
+    artist cheats a prop to camera. Unseen, the finish painted the bowl back into the grandmother's hands.
+    Returns each moved holder's offset (to her side, up), and stages the held props again."""
+    held = {pr["kind"]: pr for pr in props.values() if pr.get("held")}
+    if not held:
+        return {}
+    locs = [cam["keys"][0]["loc"], cam["keys"][-1]["loc"]]
+    moved: dict[str, list[float]] = {}
+    for who in sorted({a["to"] if a["do"] == "give" else a["who"] for pr in held.values() for a in pr["held"]}):
+        c = chars.get(who)
+        if c is None:
+            continue
+        f = layout.facing_vec(c["yaw"])
+        right = [-f[1], f[0]]
+        toward = [locs[0][0] - c["at"][0], locs[0][1] - c["at"][1]]
+        sign = 1.0 if right[0] * toward[0] + right[1] * toward[1] >= 0 else -1.0
+        body = body_spheres(c)
+        for side, up in PRESENT_STEPS:
+            c["present"] = [sign * side, up]
+            spot = hand_spot(c)
+            if not any(occludes(b, r, loc, spot, 0.06) for b, r in body for loc in locs):
+                break
+        if c["present"] != [0.0, 0.0]:
+            moved[who] = list(c["present"])
+        else:
+            c.pop("present")
+    if moved:
+        held_motion(props, chars, d, frames, fps)
+    return moved
+
+
+GRASP_GAP = 0.02         # a hand holds a prop this far out from its side
+HANDOFF = 0.15           # of a give's time: the taker's hands are on the prop this long before its middle, the
+                         # giver's leave this long after: for a moment both hold it, as a hand-over goes
+
+
+def _smooth01(x: float) -> float:
+    x = max(0.0, min(1.0, x))
+    return x * x * (3 - 2 * x)
+
+
+def hands_on(acts: list[dict], who: str, t: float) -> float:
+    """How far `who`'s hands are on a prop at `t` seconds, 0 (at rest) to 1 (holding it), from its holds and
+    gives: a pick-up reaches for it, a give's taker reaches before its middle and its giver lets go after."""
+    w = 0.0
+    for a in sorted(acts, key=lambda a: float(a.get("at", 0))):
+        t0 = float(a.get("at", 0))
+        if a["do"] == "hold" and a["who"] == who:
+            w = 1.0 if t0 <= 0 else max(w, _smooth01((t - (t0 - PICK_SECONDS)) / PICK_SECONDS))
+        elif a["do"] == "give":
+            t1 = float(a["until"])
+            mid, span = (t0 + t1) / 2, t1 - t0
+            if a["who"] == who:
+                w = 1.0 if t < mid + HANDOFF * span else 1.0 - _smooth01((t - mid - HANDOFF * span)
+                                                                          / max(1e-6, t1 - mid - HANDOFF * span))
+            elif a["to"] == who:
+                w = _smooth01((t - t0) / max(1e-6, mid - HANDOFF * span - t0)) if t < mid else 1.0
+    return w
+
+
+def arm_motion(props: dict, chars: dict, d, frames: int, fps: int) -> list[str]:
+    """The arms of everyone who holds, takes or gives a prop, frame by frame: each wrist on its side of the prop
+    and each elbow by two-bone IK (figure.reach), blended from the arm at rest by how far the hands are on it
+    (hands_on). Key animation moves the arms with the prop; without them the bowl passed through empty air
+    and the finish hung it from her hand on a stick. Returns who moves their arms. Figures only."""
+    acts_of: dict[str, list[dict]] = {}
+    for pr in props.values():
+        if pr.get("held"):
+            acts_of[pr["kind"]] = [{**a, "prop": pr["kind"]} for a in pr["held"]]
+    who_moves = sorted({n for acts in acts_of.values() for a in acts for n in (a["who"], a.get("to")) if n} &
+                       {n for n, c in chars.items() if c.get("figure")})
+    for who in who_moves:
+        c = chars[who]
+        fig = c["figure"]
+        rest = figure.skeleton(c["height"], float(c["look"].get("age", 30)), c["posture"])["joints"]
+        arms: dict[str, list[list[float]]] = {"L": [], "R": []}
+        for f in range(frames):
+            t = f / fps
+            on = sorted(((hands_on(acts, who, t), prop) for prop, acts in acts_of.items()), reverse=True)
+            on = [(w, prop) for w, prop in on if w > 0][:2]
+            for side, sx in (("L", 1.0), ("R", -1.0)):
+                el0, wr0 = rest[f"elbow_{side}"], rest[f"wrist_{side}"]
+                if not on:
+                    arms[side].append([round(x, 4) for x in (*el0, *wr0)])
+                    continue
+                w, prop = on[0] if len(on) == 1 else on[0 if side == "L" else 1]
+                pr = props[prop]
+                at = prop_at(pr, f + 1)
+                centre = figure.to_local([at[0], at[1], at[2] + PROP_CENTRE.get(prop, 0.05)], c["at"], c["yaw"])
+                gap = (PROP_SIZE.get(prop, (0.05, 0.1))[1] + GRASP_GAP) if len(on) == 1 else 0.0
+                target = [centre[0] + sx * gap, centre[1], centre[2] - (0.0 if len(on) == 1 else 0.03)]
+                k = _smooth01(w)
+                hand = [wr0[i] + k * (target[i] - wr0[i]) for i in range(3)]
+                elbow, wrist = (el0, wr0) if k <= 0 else figure.reach(fig, side, hand)
+                arms[side].append([round(x, 4) for x in (*elbow, *wrist)])
+        c["arms"] = arms
+    return who_moves
 
 
 def piece_entries(the_set: dict, d, frames: int) -> list[dict]:
@@ -626,6 +739,8 @@ def build(p, shot_id: str, preview: bool = False, frames_only: tuple[int, int] |
     cam = camera_entry(cfg, d, the_set, chars, props, pieces, frames, res)
     shot_dir = work_dir(p, cfg, shot_id)
     hidden = cheat_props(props, cam, d, chars)
+    presented = present_to_camera(props, chars, cam, d, frames, fps)   # a held prop her body would hide
+    arm_motion(props, chars, d, frames, fps)               # arms that hold, take and give it
     # eyelines match across cuts: someone on their mark off screen can still be looked at
     seen_by = dict(chars)
     for name, mark in {**the_set.get("marks", {}), **d.marks}.items():
@@ -654,7 +769,7 @@ def build(p, shot_id: str, preview: bool = False, frames_only: tuple[int, int] |
         "samples": cfg["preview_samples"] if preview or colour_scale < 1 else cfg["samples"],   # a look, not a take
         "outline_px": cfg["outline_px"], "blackout": d.blackout,
         "rig": rig, "pieces": pieces, "props": list(props.values()), "characters": list(chars.values()),
-        "camera": cam, "timing": d.timing, "notes": d.notes, "cheated_out": hidden,
+        "camera": cam, "timing": d.timing, "notes": d.notes, "cheated_out": hidden, "presented": presented,
         "audio": (spoken or {}).get("audio", {}),
         "language": language if dub else primary,
         "output": {"dir": str(shot_dir), "frames": str(shot_dir / f"frames-{tag}-{res[0]}x{res[1]}{dub_tag}"),

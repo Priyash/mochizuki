@@ -232,8 +232,14 @@ So a prop can be held (`engine/cgi/acting/holds.py`), and the 3D stages it in th
 ```
 
 A hold is for the whole shot, or from `at` (picked up from its place in the set); a give passes it from one pair
-of hands to the other between `at` and `until`, over a little arc. Whoever holds something holds their hands in
-front, two props in the same hands go one to each side, and a look at a held prop follows it. Where the sheet
+of hands to the other between `at` and `until`, over a little arc. Two props in the same hands go one to each
+side, and a look at a held prop follows it. As key animation moves the arms with a prop, the stand-in's arms
+move with it (`arm_motion`): each wrist on its side of the prop and each elbow by two-bone IK, reaching for it in
+a pick-up; in a give the taker's hands are on it before the middle and the giver's leave after, so for a moment
+both hold it. (With the bowl passed through empty air, the finish hung it from her hand on a stick.) And as
+layout cheats a prop to camera, a held prop its holder's own body would hide (a child seen from behind, holding
+the bowl in front of her) is moved the least, out to the camera's side and up, that shows it
+(`present_to_camera`; the plan's `presented`): unseen, the finish painted it back into the grandmother's hands. Where the sheet
 gives none for a prop, they are read from the beats and the description as a layout artist reads the board: a
 verb of hands before the prop in a clause acts on it ("offers the bowl", "takes it"; not "the bowl holds a
 memory"); a giving beat, then a taking one by someone else, is a give; anything else is a hold. A prop that moves
