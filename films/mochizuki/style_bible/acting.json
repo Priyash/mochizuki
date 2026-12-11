@@ -311,6 +311,13 @@
       "props": [
         "bowl"
       ],
+      "actions": [
+        {
+          "prop": "bowl",
+          "do": "hold",
+          "who": "tsumugi"
+        }
+      ],
       "performance": "capture",
       "beats": [
         {

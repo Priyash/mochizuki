@@ -145,15 +145,20 @@ def review_sheet(p, chapter: int, final: bool) -> Path:
     """What Claude's reviewer run looks at: per shot, the acting sheet's intent, the frames to judge
     (start, middle, end), the dialogue placed in it, any line that overruns the shot, each spoken
     line's lip sync in every language (lipsync.sync_report: ok means within broadcast tolerance), and
-    the continuity findings at the cut into it (continuity.check), its feeling against the intended
-    emotional arc (arc.report), and the culture pack's rules that shaped its beats."""
+    the continuity findings at the cut into it (continuity.check), the layout check's (layout_check.check:
+    props in hands held, named props seen) and its held props, its feeling against the intended emotional arc
+    (arc.report), and the culture pack's rules that shaped its beats."""
     cfg = settings(p)
     items = []
     cuts: dict[str, list] = {}
     feel: dict[str, dict] = {}
+    staged: dict[str, list] = {}
     try:
         for f in continuity.check(p, chapter):
             cuts.setdefault(f.shot, []).append({k: v for k, v in f.to_dict().items() if k != "shot"})
+        from . import layout_check  # noqa: PLC0415
+        for g in layout_check.check(p, chapter):
+            staged.setdefault(g.shot, []).append({k: v for k, v in g.to_dict().items() if k != "shot"})
         feel = {x["shot"]: {k: v for k, v in x.items() if k != "shot"} for x in arc.report(p, chapter)["shots"]}
     except Exception as e:  # noqa: BLE001 - the review sheet is still worth having without them
         log("review.checks_failed", str(e)[:300], level="error")
@@ -173,6 +178,8 @@ def review_sheet(p, chapter: int, final: bool) -> Path:
                       for ln in man.get("lines", [])],
             "overruns": man.get("overruns", []),
             "continuity": cuts.get(s.id, []),
+            "layout": staged.get(s.id, []),
+            "held": [{k: v for k, v in a.items() if k != "from"} for a in d.actions if a.get("do") in ("hold", "give")],
             "arc": feel.get(s.id, {}),
             "culture": sorted({c.rule for c in played}),
             "lipsync": [{"who": ln["who"], "language": lang, **rep}

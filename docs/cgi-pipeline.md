@@ -214,6 +214,47 @@ editing). A break that is meant is accepted in the shot's acting sheet, with the
 `"continuity": {"axis": "the shot sheet asks for her from behind, not turning"}`. The findings at each cut go in the
 review sheet; the command exits with 3 while any is not accepted.
 
+## Props in hands, and the layout check
+
+In a studio the layout artist stages what the storyboard's notes say (who holds what, where, how big) before
+anyone animates or paints, and the animation director checks every layout before it moves on. The paint
+department decides none of it. Here the AI finish is the paint: whatever the words ask for that the 3D does not
+stage, the finish invents, and invents differently every take. On 8 Dec three finishes of 1-11 gave three bowls
+(in her hands; as big as her and floating; in the air until her hand came up), because the words had Sayo hand
+Tsumugi the bowl and the 3D had it on the porch floor with both pairs of hands empty.
+
+So a prop can be held (`engine/cgi/acting/holds.py`), and the 3D stages it in the hands, at its size:
+
+```json
+{"prop": "bowl", "do": "hold", "who": "tsumugi"}
+{"prop": "bowl", "do": "hold", "who": "sayo", "at": 1.5}
+{"prop": "bowl", "do": "give", "who": "sayo", "to": "tsumugi", "at": 2.6, "until": 3.6}
+```
+
+A hold is for the whole shot, or from `at` (picked up from its place in the set); a give passes it from one pair
+of hands to the other between `at` and `until`, over a little arc. Whoever holds something holds their hands in
+front, two props in the same hands go one to each side, and a look at a held prop follows it. Where the sheet
+gives none for a prop, they are read from the beats and the description as a layout artist reads the board: a
+verb of hands before the prop in a clause acts on it ("offers the bowl", "takes it"; not "the bowl holds a
+memory"); a giving beat, then a taking one by someone else, is a give; anything else is a hold. A prop that moves
+on its own (a mallet that strikes) is left to its own motion. The finish holds props to the 3D like the rest of
+the set, so a staged bowl is painted where the 3D has it, as big as it is.
+
+`python -m engine cgi layout --chapter N` (or `--shot ID`) prints each held prop and checks every shot:
+
+| Finding | What it means |
+| --- | --- |
+| `hands` | The words put a prop in someone's hands and the 3D does not (no hold or give, and none could be read). |
+| `unseen` | The shot names a prop its 3D camera does not see (from the newest render's `seen.json`). |
+| `carry` | A prop held at the end of a shot is in the next shot of the scene with its holder, and no one holds it. |
+| `views` | The camera sees a character from a side her model sheet has no view of (a turnaround's back view): a note for the owner, whose sheets they are. |
+| `unbuilt` | The shot names a prop the 3D has no model of yet (the radio, the ink line, the seed cloth): the finish paints it from words alone. A note: it needs modelling in `render/blender/props.py`. |
+
+The first three exit 3, and the finish test runs the check after its render and stops before asking for a GPU:
+no unit is spent on a shot whose 3D does not stage what its words ask. A finding is accepted in the shot's sheet
+with how the prop is staged instead: `"layout": {"bowl": "on the table beside her: she only looks at it"}`. The
+findings and the held props go in the chapter's review sheet.
+
 ## The emotional arc
 
 `python -m engine cgi arc --chapter N` shows how the chapter feels, shot by shot, beside how it is meant to feel.
@@ -301,6 +342,7 @@ Useful, and none of these needs Blender:
 python -m engine cgi sheets --chapter 1        # every shot's acting sheet, one line each
 python -m engine cgi sheet 1-11                # one in full: copy it into style_bible/acting.json to edit
 python -m engine cgi continuity --chapter 1    # the cuts that break a continuity rule (exit 3 while one is open)
+python -m engine cgi layout --chapter 1        # held props, and what the words ask that the 3D does not stage
 python -m engine cgi arc --chapter 1           # each shot's feeling against the intended arc
 python -m engine cgi culture --chapter 1       # what the display rules change in each sheet
 ```
