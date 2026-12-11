@@ -133,6 +133,30 @@ def skeleton(height: float, age: float, posture: str = "standing", arms: str = "
             "hands": [(j["wrist_L"][i] + j["wrist_R"][i]) / 2 for i in range(3)], "joints": j}
 
 
+def to_local(point: list[float], at: list[float], yaw_deg: float) -> list[float]:
+    """A point of the set in the figure's own space (to_world, undone)."""
+    a = math.radians(yaw_deg)
+    c, s = math.cos(a), math.sin(a)
+    x, y, zz = point[0] - at[0], point[1] - at[1], point[2] - at[2]
+    return [c * x + s * y, -s * x + c * y, zz]
+
+
+ARM_POLE = {"L": [0.8, 0.4, -1.0], "R": [-0.8, 0.4, -1.0]}     # elbows out, a little back, down
+
+
+def reach(fig: dict, side: str, hand: list[float]) -> tuple[list[float], list[float]]:
+    """The elbow and wrist (figure space) of an arm reaching for `hand`: as far as the arm goes, towards it."""
+    j = fig["joints"]
+    sh, el, wr = j[f"shoulder_{side}"], j[f"elbow_{side}"], j[f"wrist_{side}"]
+    upper, fore = math.dist(sh, el), math.dist(el, wr)
+    d = [hand[i] - sh[i] for i in range(3)]
+    dist = math.sqrt(sum(x * x for x in d)) or 1e-6
+    most = (upper + fore) * 0.995
+    if dist > most:                                      # out of reach: the hand stops short, the arm straight
+        hand = [sh[i] + d[i] / dist * most for i in range(3)]
+    return _ik(sh, hand, upper, fore, ARM_POLE[side]), list(hand)
+
+
 def to_world(point: list[float], at: list[float], yaw_deg: float) -> list[float]:
     """A point of the figure (character space) in the set, for a character on `at` turned by `yaw_deg`."""
     a = math.radians(yaw_deg)
