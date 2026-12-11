@@ -248,6 +248,7 @@ the set, so a staged bowl is painted where the 3D has it, as big as it is.
 | `unseen` | The shot names a prop its 3D camera does not see (from the newest render's `seen.json`). |
 | `carry` | A prop held at the end of a shot is in the next shot of the scene with its holder, and no one holds it. |
 | `views` | The camera sees a character from a side her model sheet has no view of (a turnaround's back view): a note for the owner, whose sheets they are. |
+| `unbuilt` | The shot names a prop the 3D has no model of yet (the radio, the ink line, the seed cloth): the finish paints it from words alone. A note: it needs modelling in `render/blender/props.py`. |
 
 The first three exit 3, and the finish test runs the check after its render and stops before asking for a GPU:
 no unit is spent on a shot whose 3D does not stage what its words ask. A finding is accepted in the shot's sheet

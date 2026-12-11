@@ -10,6 +10,9 @@ up) because the words had Sayo hand the bowl over and the 3D had it on the floor
              no hold or give for it in the sheet, and none could be read from the words (a prop that moves on
              its own, a mallet that strikes, is staged by its own motion)
     unseen   the shot names a prop the 3D camera does not see (seen.json, from the newest render with guides)
+    unbuilt  the shot names a prop the 3D has no model for yet (a radio, a seed cloth): the finish paints it from
+             words alone. A note: it is modelled, not staged, and does not stop a finish. (What a character
+             wears, the jacket, is the who line's and the model sheet's, not a prop.)
     carry    a prop in someone's hands at the end of a shot is in the next shot of the scene with them, and
              no one holds it there (a held prop is still held across the cut, unless put down)
     views    the camera sees a character from a side her model sheet has no view of (a turnaround's back view,
@@ -22,14 +25,31 @@ acting sheet). A finding is accepted, not fixed, when the shot's sheet says how 
 """
 from __future__ import annotations
 
+import ast
 from dataclasses import asdict, dataclass
+from functools import lru_cache
+from pathlib import Path
 
 from .acting import direction as dirn
 from .acting import holds
 
-KINDS = ("hands", "unseen", "carry", "views")
+KINDS = ("hands", "unseen", "carry", "views", "unbuilt")
 STOPS = ("hands", "unseen", "carry")     # a finish is not worth its units until these are staged
 SEEN_MIN = 0.0005                        # a prop the camera sees less of than this share is not seen
+ALIASES = {"screen": "shoji"}            # a prop word the 3D builds under another name
+WORN = ("jacket",)                       # worn, not handled: the who line and the model sheet show it
+
+
+@lru_cache(maxsize=1)
+def built() -> frozenset[str]:
+    """The props the 3D can build: the keys of render/blender/props.py's BUILDERS (read from its source: the
+    module itself needs Blender)."""
+    src = (Path(__file__).parent / "render" / "blender" / "props.py").read_text(encoding="utf-8")
+    for node in ast.parse(src).body:
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)
+                and any(getattr(t, "id", "") == "BUILDERS" for t in node.targets)):
+            return frozenset(k.value for k in node.value.keys if isinstance(k, ast.Constant))
+    return frozenset()
 
 
 @dataclass(frozen=True)
@@ -75,6 +95,8 @@ def check_shot(p, shot_id: str, before: str | None = None, seen: dict | None = N
     s = next(x for x in p.shots if x.id == shot_id)
     d = dirn.direction_for(p, shot_id)
     out: list[Finding] = []
+    if d.blackout:                                       # a black frame: nothing is staged or painted
+        return out
 
     def add(kind: str, subject: str, message: str) -> None:
         why = d.layout.get(subject, "") if kind != "views" else ""
@@ -85,9 +107,15 @@ def check_shot(p, shot_id: str, before: str | None = None, seen: dict | None = N
         if prop not in staged and not d.layout.get(prop) and d.characters:
             add("hands", prop, f"the words put the {prop} in someone's hands ({words.strip()[:80]!r}) but no one "
                                f"holds it in the 3D: add a hold or give for it")
-    if seen:
-        for prop in d.props:
-            share = seen.get(prop)
+    for prop in d.props:
+        kind = ALIASES.get(prop, prop)
+        if prop in WORN:
+            continue
+        if kind not in built():
+            add("unbuilt", prop, f"the shot names the {prop} and the 3D has no model of it yet: the finish paints it "
+                                 f"from words alone (model it in render/blender/props.py)")
+        elif seen:
+            share = seen.get(kind)
             if not isinstance(share, (int, float)) or share < SEEN_MIN:
                 add("unseen", prop, f"the shot names the {prop} but the 3D camera does not see it: the finish would "
                                     f"paint one of its own")

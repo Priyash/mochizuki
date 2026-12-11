@@ -154,3 +154,10 @@ def test_words_that_put_a_prop_in_hands_with_no_hold_stop_a_finish(proj, capsys)
 def test_a_held_prop_is_no_continuity_finding_for_being_held(proj):
     found = [f for f in continuity.check(proj, 1) if f.rule == "props" and "held" in f.message]
     assert found == []
+
+
+def test_a_prop_with_no_3d_model_is_a_note_and_clothes_and_black_frames_are_no_props(proj):
+    [radio] = lc.check(proj, shots=["2-04"])
+    assert (radio.kind, radio.subject, radio.stops) == ("unbuilt", "radio", False) and "props.py" in radio.message
+    assert lc.check(proj, shots=["1-01", "5-14"]) == []                 # a black frame; a jacket she wears
+    assert {"bowl", "mallet", "shoji"} <= lc.built()                    # read from the Blender builders' source
