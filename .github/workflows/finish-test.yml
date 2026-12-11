@@ -186,6 +186,12 @@ jobs:
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.people.mp4
             ${{ env.CGI }}/${{ inputs.shot }}/${{ inputs.shot }}.seen.json
           key: ${{ steps.render-cache.outputs.cache-primary-key }}
+      - name: The layout check (engine/cgi/layout_check.py) - no unit is spent on a shot whose 3D does not stage what its words ask
+        # A prop the words put in someone's hands that the 3D leaves on the floor, a prop the shot names that its
+        # camera does not see, a prop held at the end of the last shot that no one holds now: the finish would
+        # invent each, differently every take. Stage it in the acting sheet (or accept it there) and run again.
+        if: inputs.collect == '' && inputs.resume == ''
+        run: python -m engine cgi layout --shot "$SHOT"
       - name: The ledger (read here only, to find the chosen stills if they are not approved yet)
         run: if [ -f "state/$(basename "$LEDGER")" ]; then cp "state/$(basename "$LEDGER")" "$LEDGER"; fi
       - name: Colab CLI and sign-in (a race asks Colab for its GPU, a CPU run for its CPU VM)

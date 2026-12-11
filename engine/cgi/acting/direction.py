@@ -109,6 +109,7 @@ class Direction:
     blackout: bool = False                          # a black frame (the film opens on one)
     dialogue: str = ""
     continuity: dict = field(default_factory=dict)  # a cut into this shot breaks a rule on purpose: {"axis": "why"}
+    layout: dict = field(default_factory=dict)      # a prop staged otherwise than its words say: {"bowl": "why"}
     status: str = "draft"
     notes: str = ""
 
@@ -298,13 +299,14 @@ def directed(p, shot_id: str) -> tuple[Direction, list]:
     s = next((x for x in p.shots if x.id == shot_id), None)
     if s is None:
         raise KeyError(f"no shot {shot_id} in shots.csv")
-    from . import arc, culture  # noqa: PLC0415 - both read the sheets too
+    from . import arc, culture, holds  # noqa: PLC0415 - all read the sheets too
     over = load_acting(p).get(shot_id)
     d = draft(p, s, scene_of(p, shot_id))
     d = merge(d, over) if over else d
     if not (over and "beats" in over):                     # the beats are still the draft's
         d = arc.fill_draft(p, s.chapter, d)
-    return culture.apply(p, s.chapter, d, culture.explicit_fields(over))
+    d, changed = culture.apply(p, s.chapter, d, culture.explicit_fields(over))
+    return holds.apply(d, s.shot, PROP_WORDS), changed     # the props in hands, as the layout reads the words
 
 
 def problems(d: Direction) -> list[str]:
@@ -338,4 +340,8 @@ def problems(d: Direction) -> list[str]:
             out.append(f"continuity.{rule}: not a rule; the rules are {CONTINUITY_RULES}")
         elif not isinstance(why, str) or not why.strip():
             out.append(f"continuity.{rule}: say why the cut breaks it")
-    return out
+    for prop, why in d.layout.items():
+        if not isinstance(why, str) or not why.strip():
+            out.append(f"layout.{prop}: say how it is staged instead")
+    from .holds import problems as hold_problems  # noqa: PLC0415
+    return out + hold_problems(d)

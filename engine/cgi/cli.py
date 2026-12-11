@@ -14,6 +14,9 @@
                                         (style_bible/arc.json; engine/cgi/acting/arc.py)
     cgi culture --chapter 1             what the culture pack's display rules change in each sheet
                                         (style_bible/culture.json; engine/cgi/acting/culture.py)
+    cgi layout --chapter 1 | --shot 1-11    the layout check: props the words put in hands are held in the 3D,
+                                        the props a shot names are seen, a held prop stays held across a cut,
+                                        and each sheet has the views the camera needs (engine/cgi/layout_check.py)
 """
 from __future__ import annotations
 
@@ -90,6 +93,10 @@ def add_arguments(a: argparse.ArgumentParser) -> None:
                    help="keep only the first, middle and last frame of each render (for runners and caches)")
     s = sub.add_parser("continuity", help="check every cut of a chapter: axis, jump, eyeline, light, props, position")
     s.add_argument("--chapter", type=int, required=True)
+    s.add_argument("--json", action="store_true", help="the findings as JSON")
+    s = sub.add_parser("layout", help="the layout check: props in hands held, named props seen, carried across cuts")
+    s.add_argument("--chapter", type=int)
+    s.add_argument("--shot", default="", help="one shot (or several, comma-separated) instead of a chapter")
     s.add_argument("--json", action="store_true", help="the findings as JSON")
     s = sub.add_parser("arc", help="the chapter's emotional arc, shot by shot, against the intended one")
     s.add_argument("--chapter", type=int, required=True)
@@ -176,6 +183,35 @@ def continuity_cmd(p, chapter: int, as_json: bool = False) -> int:
         print(f"{len(found)} finding(s), {open_} not accepted (accept one with \"continuity\": "
               f"{{\"<rule>\": \"why\"}} in the shot's acting sheet)")
     return 3 if any(not f.accepted for f in found) else 0
+
+
+def layout_cmd(p, chapter: int | None, shots: str = "", as_json: bool = False) -> int:
+    """Every layout finding (engine/cgi/layout_check.py) of a chapter or of some shots, with how each held prop is
+    staged; 3 when one would have the finish invent what the 3D does not stage (and is not accepted)."""
+    from . import layout_check  # noqa: PLC0415
+    ids = [x.strip() for x in shots.split(",") if x.strip()] or None
+    if ids is None and chapter is None:
+        print("give --chapter N or --shot ID", file=sys.stderr)
+        return 2
+    found = layout_check.check(p, chapter, ids)
+    if as_json:
+        print(json.dumps([f.to_dict() for f in found], indent=1, ensure_ascii=False))
+    else:
+        for sid in ids or [s.id for s in p.chapter(chapter)]:
+            d = dirn.direction_for(p, sid)
+            for a in d.actions:
+                if a.get("do") in ("hold", "give"):
+                    to = f" to {a['to']} {a['at']}-{a['until']} s" if a["do"] == "give" else (
+                        f" from {a['at']} s" if float(a.get("at", 0)) else "")
+                    print(f"{sid:5} {a['prop']:10} {a['do']} by {a['who']}{to}"
+                          + (f"  (read from the {a['from']})" if a.get("from") else ""))
+        for f in found:
+            print(f"{f.shot:5} {f.kind:7} {f.subject:10} {f.message}"
+                  + (f"\n{'':24}accepted: {f.accepted}" if f.accepted else ""))
+        stops = sum(1 for f in found if f.stops)
+        print(f"{len(found)} finding(s), {stops} to stage before a finish (accept one with \"layout\": "
+              f"{{\"<prop>\": \"how it is staged\"}} in the shot's acting sheet)")
+    return 3 if any(f.stops for f in found) else 0
 
 
 def arc_cmd(p, chapter: int, as_json: bool = False) -> int:
@@ -271,6 +307,8 @@ def run(p, args) -> int:
         return continuity_cmd(p, args.chapter, args.json)
     if cmd == "arc":
         return arc_cmd(p, args.chapter, args.json)
+    if cmd == "layout":
+        return layout_cmd(p, args.chapter, args.shot, args.json)
     if cmd == "culture":
         return culture_cmd(p, args.chapter)
     if cmd == "voices":

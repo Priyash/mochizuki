@@ -46,7 +46,7 @@ PROP_TURN_DEG = 10.0      # ... and turn this much
 POSITION_M = 0.3          # a character may stand this far from where they were
 TURN_DEG = 45.0           # ... and turn this much
 WALKING = "walking"       # a posture that moves the character between shots
-STILL_STATE = ("kind", "at", "rot", "motion")   # a prop's keys that are not its state
+STILL_STATE = ("kind", "at", "rot", "motion", "held")   # a prop's keys that are not its state
 
 
 @dataclass(frozen=True)

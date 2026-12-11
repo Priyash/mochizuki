@@ -18,7 +18,7 @@ from ..audio import dialogue
 from ..generators import GUIDES, MASKS, seed_for
 from ..project import SETS_FILE
 from .acting import direction as dirn
-from .acting import retarget, timing
+from .acting import holds, retarget, timing
 from .acting.capture import Track, resample, smooth
 from .config import by_chapter, settings, work_dir
 from .staging import figure, layout, palette
@@ -68,7 +68,8 @@ def character_entries(p, cfg: dict, d, chapter: int, the_set: dict) -> list[dict
         fig = None
         stand_in = cfg.get("stand_in", "anime")
         if not spec.get("procedural") and not has_model and stand_in == "anime":
-            arms = "front" if d.camera.subject == f"{name}:hands" and posture in ("standing", "walking") else ""
+            framed = d.camera.subject == f"{name}:hands" and posture in ("standing", "walking")
+            arms = "front" if framed or name in holds.holders(d) else ""     # hands in front: they hold something
             fig = figure.skeleton(height, float(look.get("age", 30)), posture, arms=arms)
         out.append({"name": name, "at": list(mark["at"]), "yaw": float(mark.get("yaw", 0)), "posture": posture,
                     "height": height, "colour": spec.get("colour", [0.5, 0.5, 0.5]),
@@ -110,7 +111,16 @@ def hands_point(c: dict) -> list[float]:
             c["at"][2] + c["height"] * POSTURE_HANDS.get(c["posture"], 0.55)]
 
 
-def gaze_point(gaze: str, me: dict, chars: dict, props: dict, cam: list[float]) -> list[float] | None:
+def prop_at(pr: dict, frame: int | None = None) -> list[float]:
+    """Where a prop is at `frame` (1-based): its motion's, if it moves (a held bowl goes where the hands go)."""
+    motion = pr.get("motion")
+    if motion and frame is not None:
+        return list(motion[max(0, min(len(motion) - 1, frame - 1))]["at"])
+    return list(pr["at"])
+
+
+def gaze_point(gaze: str, me: dict, chars: dict, props: dict, cam: list[float],
+               frame: int | None = None) -> list[float] | None:
     h = head_point(me)
     f = layout.facing_vec(me["yaw"])
     if not gaze:
@@ -126,7 +136,7 @@ def gaze_point(gaze: str, me: dict, chars: dict, props: dict, cam: list[float]) 
     if gaze in chars:
         return head_point(chars[gaze])
     if gaze in props:
-        at = props[gaze]["at"]
+        at = prop_at(props[gaze], frame)
         return [at[0], at[1], at[2] + PROP_CENTRE.get(gaze, 0.05)]
     return None
 
@@ -147,11 +157,11 @@ def gaze_curves(d, me: dict, chars: dict, props: dict, cam: list[float], frames:
     eyes lead it, as people (and good animation) do."""
     keys_h, keys_p = [(0, 0.0)], [(0, 0.0)]
     for b in sorted((b for b in d.beats if b.who in ("", me["name"])), key=lambda b: b.t):
-        tgt = gaze_point(b.gaze, me, chars, props, cam)
+        f0 = timing.seconds_to_frame(b.t, fps)
+        tgt = gaze_point(b.gaze, me, chars, props, cam, f0 + int(0.3 * fps))   # where it is as the look lands
         if tgt is None:
             continue
         yaw, pitch = head_angles_to(me, tgt)
-        f0 = timing.seconds_to_frame(b.t, fps)
         keys_h += [(f0, keys_h[-1][1]), (f0 + int(0.3 * fps), max(-1.05, min(1.05, yaw)))]
         keys_p += [(f0, keys_p[-1][1]), (f0 + int(0.3 * fps), max(-0.7, min(0.7, pitch)))]
     yaw_c = timing.ease_curve(frames, keys_h)
@@ -309,6 +319,95 @@ def prop_entries(p, cfg: dict, d, chapter: int, the_set: dict, frames: int, fps:
         if any(a.get("prop") == name and a.get("do") == "sway" for a in d.actions):
             pr["motion"] = sway(frames, fps, seed_for(d.shot + name), pr)
     return props
+
+
+HELD_DROP = 0.03         # a held prop sits on the hands: its base this far below the wrists
+HELD_APART = 0.12        # two props in the same hands: one in each, this far each side of the middle
+HELD_ARC = 0.06          # a prop passed between two pairs of hands rises this much on the way
+PICK_SECONDS = 0.5       # a prop picked up goes from its place in the set to the hands in this long
+
+
+def hand_spot(c: dict, side: str = "") -> list[float]:
+    """Where a prop held by `c` sits: on the hands, or, with two props in them, one in each (side "L" or "R":
+    HELD_APART to that side)."""
+    w = figure.to_world(c["figure"]["hands"], c["at"], c["yaw"]) if c.get("figure") else hands_point(c)
+    if side:
+        f = layout.facing_vec(c["yaw"])
+        k = HELD_APART if side == "L" else -HELD_APART
+        w = [w[0] - f[1] * k, w[1] + f[0] * k, w[2]]
+    return [w[0], w[1], w[2] - HELD_DROP]
+
+
+def held_keys(acts: list[dict], spot, rest: list[float], seconds: float) -> list[tuple[float, list[float]]]:
+    """(seconds, place) keys of a held prop: in its holder's hands, picked up from `rest` (its place in the set),
+    passed from one pair of hands to the next over a little arc. `spot(name)` is where name's hands hold it."""
+    acts = sorted(acts, key=lambda a: float(a.get("at", 0)))
+    first = acts[0]
+    owner = first["who"] if first["do"] == "give" or float(first.get("at", 0)) <= 0 else None
+
+    def here(who: str | None) -> list[float]:
+        return spot(who) if who else list(rest)
+    keys = [(0.0, here(owner))]
+    for a in acts:
+        t = float(a.get("at", 0))
+        if a["do"] == "hold":
+            if owner != a["who"]:
+                keys += [(t, here(owner)), (min(seconds, t + PICK_SECONDS), spot(a["who"]))]
+                owner = a["who"]
+            continue
+        t1 = float(a["until"])
+        if owner != a["who"]:                            # the giver had not got it: picked up just before
+            keys += [(max(0.0, t - PICK_SECONDS), here(owner)), (t, spot(a["who"]))]
+        a0, a1 = spot(a["who"]), spot(a["to"])
+        mid = [(a0[i] + a1[i]) / 2 for i in range(3)]
+        mid[2] += HELD_ARC
+        keys += [(t, a0), ((t + t1) / 2, mid), (t1, a1)]
+        owner = a["to"]
+    keys.append((seconds, here(owner)))
+    return keys
+
+
+def held_motion(props: dict, chars: dict, d, frames: int, fps: int) -> dict[str, list[dict]]:
+    """The props in someone's hands (hold and give actions: acting/holds.py), placed in those hands frame by
+    frame, as a layout artist stages them before anyone paints: the finish holds the set (props too) to the 3D,
+    so it paints a held bowl where the 3D has it, as big as it is. Two props in the same hands go one to each.
+    Returns each held prop's actions."""
+    out: dict[str, list[dict]] = {}
+    acts_of: dict[str, list[dict]] = {}
+    for a in d.actions:
+        if a.get("do") in holds.HELD and a.get("prop") in props and a.get("who") in chars and (
+                a["do"] == "hold" or a.get("to") in chars):
+            acts_of.setdefault(a["prop"], []).append(a)
+    per_hands: dict[str, list[str]] = {}
+    for prop, acts in acts_of.items():
+        for who in {a["who"] for a in acts} | {a["to"] for a in acts if a.get("to")}:
+            per_hands.setdefault(who, []).append(prop)
+    seconds = (frames - 1) / fps
+    for prop, acts in acts_of.items():
+        pr = props[prop]
+
+        def spot(who: str, prop: str = prop) -> list[float]:
+            mine = per_hands.get(who, [])
+            side = ("L", "R")[mine.index(prop) % 2] if len(mine) > 1 else ""
+            return hand_spot(chars[who], side)
+
+        keys = held_keys(acts, spot, list(pr["at"]), seconds)
+        motion: list[dict[str, Any]] = []
+        for f in range(frames):
+            t = f / fps
+            j = max(i for i in range(len(keys)) if keys[i][0] <= t + 1e-9)
+            if j >= len(keys) - 1 or keys[j + 1][0] <= keys[j][0]:
+                at = keys[j][1]
+            else:
+                k = (t - keys[j][0]) / (keys[j + 1][0] - keys[j][0])
+                k = k * k * (3 - 2 * k)
+                at = [keys[j][1][i] + k * (keys[j + 1][1][i] - keys[j][1][i]) for i in range(3)]
+            motion.append({"frame": f + 1, "at": [round(x, 4) for x in at], "rot": list(pr.get("rot", [0, 0, 0]))})
+        pr["motion"] = motion
+        pr["at"] = list(motion[0]["at"])
+        pr["held"] = [{k: v for k, v in a.items() if k != "prop"} for a in acts]
+        out[prop] = acts
+    return out
 
 
 def piece_entries(the_set: dict, d, frames: int) -> list[dict]:
@@ -522,6 +621,7 @@ def build(p, shot_id: str, preview: bool = False, frames_only: tuple[int, int] |
     rig = palette.rig_for(p, s.chapter, d.scene, shot_id)
     chars = {c["name"]: c for c in character_entries(p, cfg, d, s.chapter, the_set)}
     props = prop_entries(p, cfg, d, s.chapter, the_set, frames, fps)
+    held_motion(props, chars, d, frames, fps)              # props in hands go where the hands go
     pieces = piece_entries(the_set, d, frames)
     cam = camera_entry(cfg, d, the_set, chars, props, pieces, frames, res)
     shot_dir = work_dir(p, cfg, shot_id)
