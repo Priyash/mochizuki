@@ -7,7 +7,9 @@ costume designer fixes the sleeve once and every drawing follows it. Here the wo
 person (engines.ai_finish.who) are the costume, so the 3D reads its sleeves from them, and a person whose words
 leave the sleeve open keeps the long sleeve the stand-in always had.
 
-A sleeve's reach is a fraction of the arm, the shoulder 0 and the wrist 1."""
+A sleeve's reach is a fraction of the arm, the shoulder 0 and the wrist 1. (Blender's own Python cannot import
+this package, so the figure builder, render/blender/anime.py, turns the reach into the part of the forearm the
+sleeve covers itself.)"""
 from __future__ import annotations
 
 import re
@@ -45,11 +47,3 @@ def costume_line(who: dict, name: str, chapter: int) -> str:
         if (line := who.get(f"{name}_ch{c}")):
             return str(line)
     return str(who.get(name) or "")
-
-
-def forearm_share(sleeve: float, upper: float, fore: float) -> float:
-    """The part of the forearm the sleeve covers, from the elbow (1: to the wrist), for a sleeve reaching
-    `sleeve` along an arm of this upper arm and forearm. At least a little: a sleeve ends past the elbow."""
-    elbow_at = upper / (upper + fore) if upper + fore > 0 else ELBOW
-    share = (sleeve - elbow_at) / (1.0 - elbow_at) if elbow_at < 1.0 else 1.0
-    return 1.0 if share >= 0.97 else max(0.08, share)
