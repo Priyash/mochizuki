@@ -65,6 +65,42 @@ Third-party connections → "Google Auth Library" → remove access. Then make a
 | `total_cap_units` | the budget you agreed; the producer stops at it |
 | `min_balance_units` | no VM below this balance |
 | `batch_hours` | the most one batch may run (GitHub stops a job at 6 h) |
+| `gpu_wait_minutes` | keep asking for a GPU this long, round after round (0: one round); nothing bills meanwhile |
+| `late_vm_wait_seconds` | after its last request, how long the runner still looks for a VM Colab assigned late (120) |
+| `adopt_gpus` | optional: the GPUs (`A100`, `A100:hm` for the 80 GB card) a late VM may be kept on; default `gpus` |
+
+## A request that gave up may still be filled
+
+Colab answers a GPU request with 502, 503 or 504 when nothing is free, and may assign the VM minutes
+later. Nobody is told, and the VM bills from the moment it is assigned (12 Dec: an A100 sat idle for
+1.8 units while the test went on asking for other GPUs, then was stopped). So after every failed
+request, every 30 seconds while it waits between rounds, and for `late_vm_wait_seconds` after the
+last request, the runner looks at the account's VMs:
+
+- A GPU VM that is **new since the run began** and is of a GPU the run may use is **kept**: the run
+  opens its session on it (the VM's own address and token, as `colab new` would have stored them)
+  and uses it in place of another request. The log says `vm.adopted`, the result says `adopted`.
+  Which GPUs count: `adopt_gpus`, else `gpus` (a batch is sized at the dearest of them). In the
+  finish race: the GPU being asked or any bf16 GPU of `finish_gpus` (a T4 only for its own request),
+  and only where the balance covers the whole run at that GPU's own rate, so a late H100 is not kept
+  on 40 units. The shape counts too: a late 40 GB A100 is not the `A100:hm` that was asked for.
+- Any other new GPU VM is stopped at once, and again when the run ends. A VM that comes up while
+  another request is granted is stopped as soon as the granted VM is known (it would bill for the
+  whole run).
+- A race lists the account's VMs once, when it begins; a VM that came up between two of its
+  requests is the race's own, not the owner's.
+
+## What Colab answered
+
+The Colab CLI prints one stock line for every 502, 503 or 504, including a hint about accepting the
+Colab Terms that only a first-time account needs, and drops what Colab really said. That hid the
+answer for two hours on 12 Dec. The CLI writes every call to `~/.config/colab-cli/colab.log`
+(tokens, auth headers and cookies masked by the CLI itself); the runner reads the assignment
+answers from it, and a refusal now reads like `A100: 503 Service Unavailable x4: <what the body said>`
+(a repeat once, with its count; HTML taken out; emails masked; 160 characters). The race's one-line
+reason keeps a short excerpt, and the GPU probe (`colab-gpus`) reports `colab_said` for each GPU it was refused. The
+CLI's own debug output to stderr is never turned on in Actions: its request lines carry the sign-in
+token.
 
 ## Colab GPUs on this account belong to the pipeline
 

@@ -23,3 +23,11 @@ def copy_film(dest: Path) -> Path:
 def proj(tmp_path) -> Project:
     """A copy of the film to change freely. (test_pipeline.py has its own, with stand-in stills.)"""
     return Project(copy_film(tmp_path))
+
+
+@pytest.fixture(autouse=True)
+def _no_late_vm_wait(monkeypatch):
+    """The Colab runner waits colab.late_vm_wait_seconds for a VM that may still come up after its last request
+    gave up: no test waits that long (the tests of the wait set it themselves)."""
+    from engine.providers.colab import config
+    monkeypatch.setitem(config.DEFAULTS, "late_vm_wait_seconds", 0)

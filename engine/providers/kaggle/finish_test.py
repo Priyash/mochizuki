@@ -806,6 +806,7 @@ class ColabSide:
         self.gpus = list(cfg.get("finish_gpus") or cfg["gpus"])
         self.cap_seconds = min(self._cap(g) for g in self.gpus)   # the shortest run: is any request worth it
         self.swept = False
+        self.known: set | None = None                    # the account's VMs before the race: all others are its own
 
     def _minutes(self, spec: str) -> float:
         return float((self.cfg.get("finish_minutes") or {}).get(spec, self.minutes))
@@ -813,11 +814,19 @@ class ColabSide:
     def _cap(self, spec: str) -> float:
         return self.runner.wait_cap_seconds(self.cfg, self._minutes(spec))
 
-    def _cfg(self, spec: str) -> dict:
+    def _cfg(self, spec: str, last: bool = True) -> dict:
+        """The runner's settings for one request. A VM that comes up after it gave up is KEPT, not stopped, when it
+        is a GPU the race may run on: this one, or any bf16 one (a T4 is fp16, asked last, kept only for its own
+        request); the runner checks the balance covers each at its own rate. `last`: no request follows in this
+        round, so the runner also waits for colab.late_vm_wait_seconds for a VM that may still come up (after the
+        others, the next request is the wait)."""
         base, _, shape = spec.partition(":")
         rates = self.cfg["units_per_hour"]
+        wait = float(self.cfg.get("late_vm_wait_seconds", self.runner.LATE_VM_WAIT_SECONDS)) if last else 0.0
         return {**self.cfg, "gpus": [base], "high_mem_gpus": [base] if shape == "hm" else [],
-                "units_per_hour": {**rates, base: float(rates.get(spec, rates.get(base, 6.0)))}}
+                "units_per_hour": {**rates, base: float(rates.get(spec, rates.get(base, 6.0)))},
+                "adopt_gpus": [spec] + [g for g in self.gpus if g != spec and not _fp16(g)],
+                "late_vm_wait_seconds": wait}
 
     def attempt(self, t: dict, fits=None, stop=None, fp16=True) -> tuple[dict | None, str]:
         """One round: each GPU asked once, in order, the test run on the first one granted. Before each request,
@@ -827,7 +836,9 @@ class ColabSide:
         if not self.swept:                               # a VM a lost race job left behind still bills
             self.runner.stop_gpu_vms(self.cli, why="left behind before this race job")
             self.swept = True
+            self.known = {a["endpoint"] for a in (self.cli.assignments() or [])}
         why = []
+        asked = [g for g in self.gpus if not _fp16(g) or (fp16() if callable(fp16) else fp16)]
         for i, spec in enumerate(self.gpus):             # one request per GPU (and shape), in order
             if i and stop is not None and stop():
                 why.append("Kaggle started the test")
@@ -837,11 +848,16 @@ class ColabSide:
             if fits is not None and not fits(self._cap(spec)):
                 why.append(f"no time left in this job for a {self.NAMES.get(spec, spec)} run")
                 continue
-            rj, w = self.runner.run_inputs(self.cli, self._cfg(spec), t["data"], t["test_id"], self.work / "colab",
-                                           self.packages, self._minutes(spec))
+            rj, w = self.runner.run_inputs(self.cli, self._cfg(spec, last=bool(asked) and spec == asked[-1]),
+                                           t["data"], t["test_id"], self.work / "colab", self.packages,
+                                           self._minutes(spec), known=self.known)
             if rj is not None:
-                rj["gpu"] = self.NAMES.get(spec, spec)
-                rj["precision"] = "fp16" if _fp16(spec) else "bf16"
+                got = rj.pop("spec", None) or spec       # a VM kept after its request gave up may be another GPU
+                if rj.pop("adopted", False):
+                    print(f"Colab: the {self.NAMES.get(got, got)} VM that came up after its request gave up was "
+                          "kept, and the test ran on it", flush=True)
+                rj["gpu"] = self.NAMES.get(got, got)
+                rj["precision"] = "fp16" if _fp16(got) else "bf16"
                 res = rj.pop("_out", None)
                 out = t["folder"] / "out"
                 shutil.rmtree(out, ignore_errors=True)   # this run's clips alone
@@ -862,7 +878,12 @@ class ColabSide:
             return f"{name}: not on this account's Colab plan (no quota or entitlement)"
         for busy in ("Bad Gateway", "Service Unavailable"):   # Colab's two answers for "none free"
             if busy in why:
-                return f"{name}: {busy} (none free)"
+                tail = why.partition(busy)[2]            # " x4: <what Colab's answer said> (a GPU VM came ...)"
+                n = re.match(r" x(\d+)", tail)
+                said = tail[n.end():] if n else tail
+                said = said.removeprefix(":").partition(" (")[0].strip()
+                return (f"{name}: {busy}" + (f" x{n.group(1)}" if n else "") + " (none free)"
+                        + (f": {said[:70]}" if said else ""))
         why = why.removeprefix(NOT_GRANTED).removeprefix(f"{base}: ")
         return f"{name}: {why}"
 
