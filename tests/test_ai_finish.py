@@ -1572,6 +1572,25 @@ def test_the_prompt_says_how_the_faces_it_sees_act(tmp_path):
     assert "looking at the bowl" not in steps.acting_line(proj, s, steps.guide_seen(proj, "1-11"), {"sayo"})
 
 
+def test_the_prompt_says_what_the_hands_of_a_person_seen_from_behind_do(tmp_path):
+    """A back has no face to act with and the sheets have no back view: all the finish had of Tsumugi reaching
+    for the bowl was a sleeve ending in a stub, and it painted two rolling pins (1-11, frames 66-78)."""
+    pytest.importorskip("PIL")
+    proj = copy_project(tmp_path)
+    s = _seen_1_11(proj)
+    cfg = steps.finish_config(proj)
+    prompt = steps.finish_prompt(proj, s, cfg, steps.finish_refs(proj, s, cfg))
+    turned = next(ln for ln in prompt.splitlines() if ln.startswith("Tsumugi is seen"))
+    assert turned == "Tsumugi is seen from behind. Tsumugi's two bare hands take the bowl from Sayo, then hold it."
+    assert "Sayo's two bare hands" not in prompt          # she is seen from the front: her sheet and acting line
+    seen = steps.guide_seen(proj, "1-11")
+    assert steps.hands_line(proj, s, {**seen, "facing": {"sayo": "back", "tsumugi": "front"}},
+                            {"sayo", "tsumugi"}) == "Sayo's two bare hands hold out the bowl to Tsumugi."
+    assert steps.hands_line(proj, s, {**seen, "facing": {"sayo": "front", "tsumugi": "side"}}, {"tsumugi"}) == ""
+    assert steps.hands_line(proj, s, {**seen, "bowl": 0.0}, {"sayo", "tsumugi"}) == ""     # the bowl is not in frame
+    assert steps.hands_line(proj, s, seen, {"sayo"}) == ""                  # Tsumugi is not one the prompt names
+
+
 def test_an_expression_panel_is_chosen_by_the_characters_acting(tmp_path):
     """As an animator turns to the expression sheet the cut calls for: matched by the shot's one line alone,
     none of Sayo's expressions reached 1-11, where she speaks of the bowl's breaking with sorrow held in, then

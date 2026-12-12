@@ -542,6 +542,37 @@ def acting_line(p: Project, s: Shot, seen: dict, shown: set[str]) -> str:
     return f"Acting: {' '.join(out)}" if out else ""
 
 
+def hands_line(p: Project, s: Shot, seen: dict, shown: set[str]) -> str:
+    """What the hands of a person seen from behind do, from the acting's holds and gives (the ones the 3D poses
+    the arms by). A back has no face to act with and the model sheets have no back view: all the finish had of
+    Tsumugi reaching for the bowl was a sleeve ending in a stub in the depth guide, and it painted two rolling
+    pins (1-11, frames 66-78). Said only for a prop the camera sees and for a person the guide shows turned away;
+    a person whose face is shown has her sheet's views and her acting line."""
+    f = seen.get("facing")
+    facing: dict = f if isinstance(f, dict) else {}
+    away = {n for n in shown if facing.get(n) == "back"}
+    if not away:
+        return ""
+    d, _ = _acting(p, s)
+    if d is None:
+        return ""
+    from .cgi.acting import holds  # noqa: PLC0415
+    out: list[str] = []
+    for a in d.actions:
+        prop, who, to = a.get("prop", ""), a.get("who", ""), a.get("to", "")
+        if a.get("do") not in holds.HELD or not (isinstance(seen.get(prop), (int, float)) and seen[prop] > 0):
+            continue
+        thing = f"the {prop.replace('_', ' ')}"
+        if a["do"] == "give":
+            if to in away:
+                out.append(f"{to.title()}'s two bare hands take {thing} from {who.title()}, then hold it.")
+            if who in away:
+                out.append(f"{who.title()}'s two bare hands hold out {thing} to {to.title()}.")
+        elif who in away:
+            out.append(f"{who.title()}'s two bare hands hold {thing}.")
+    return " ".join(dict.fromkeys(out))
+
+
 def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
     """The stills a shot's finish is painted from: its subjects (finish_subjects), at most max_refs. A
     character the render shows must be painted from her sheet. A character sheet is cut to its views for this
@@ -620,6 +651,7 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:
     turned: dict[str, str] = facing if isinstance(facing, dict) else {}
     ways = {"back": "is seen from behind", "side": "is seen in profile"}
     turns = " ".join(f"{n.title()} {ways[w]}." for n in sorted(shown) if (w := turned.get(n, "")) in ways)
+    turns = f"{turns} {hands_line(p, s, seen, shown)}".strip()          # then what their hands do
     acting = acting_line(p, s, seen, shown)
     return "\n".join(x for x in ((cfg.get("style") or "").strip(), place, light, shot, frame, turns, acting, people)
                      if x)

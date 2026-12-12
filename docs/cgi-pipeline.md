@@ -134,8 +134,18 @@ character everywhere:
   * Old faces get lines at the eyes and beside the mouth.
 * **Hair** is a cap whose edge follows the hairline, plus clumps: bangs, side locks, and then a bob, long hair, or
   combed-back strands into a bun with a hairpin.
-* `cgi.characters.<name>.look` in config.json sets each look by chapter (age, hair style, colours). A VRM file in
-  `assets/characters/` still replaces the character, and `"stand_in": "maquette"` brings back the simple stand-in.
+* **Sleeves and hands:** a sleeve ends where the costume's words end it, and the forearm past its cuff is bare. The
+  words are the ones the finish is given for the person (`engines.ai_finish.who`: "wide three-quarter sleeves",
+  "its sleeves rolled back"), read by `staging/costume.py` into the plan's `look.sleeve` (how far the sleeve reaches
+  along the arm: shoulder 0, wrist 1; rolled back 0.58, three-quarter 0.78, long 1, short or none the elbow). Words
+  that do not say leave the long sleeve the stand-in always had, and a `look.sleeve` of the film's own wins. The hand
+  is a palm wider than the wrist, four fingers as one tapering block and a thumb that stands apart, on the inside.
+  Every sleeve used to run to the wrist and end in a stub half its width: seen from behind, with no face and no
+  back view on the model sheet, the finish painted Tsumugi's arms, reaching for the bowl, as two rolling pins
+  (1-11, frames 66-78).
+* `cgi.characters.<name>.look` in config.json sets each look by chapter (age, hair style, colours, `sleeve`). A VRM
+  file in `assets/characters/` still replaces the character, and `"stand_in": "maquette"` brings back the simple
+  stand-in.
 
 Characters take light and shadow from the set but cast no shadow on themselves: a toon face shadowing itself turns to
 grain. Rendering is also cleaner and faster now. Keys hold until the next one, as the plan intends (twos, hit stops,
@@ -222,7 +232,7 @@ The finish paints a face from three things, and on 12 Dec each was looked at:
 | --- | --- | --- |
 | The depth guide | The head's outline and turn. | The face itself: no eyes, brows, nose or mouth. The 3D's lip sync and expressions never reached the finish. |
 | The model sheet | A turnaround (front, three-quarter, side) and an expression sheet (Sayo: gentle smile, determined, sad with wet eyes; Tsumugi: laughing, frightened, crying). | Expression panels were matched only by the shot's one-line description, so they almost never reached a finish. There are no back views. |
-| The prompt | Who each still shows, what is in frame, who is turned away. | The acting: nothing said what the face does, so every finish gave the same pleasant smile. |
+| The prompt | Who each still shows, what is in frame, who is turned away. | The acting: nothing said what the face does, so every finish gave the same pleasant smile; nor what a back's hands do. |
 
 Animation studios keep a face's acting upstream: the storyboard notes it, the key animator draws it from the
 expression sheet, and the animation director corrects faces in nearly every cut. So:
@@ -232,6 +242,12 @@ expression sheet, and the animation director corrects faces in nearly every cut.
   frame, and whether she speaks. For 1-11: *Sayo: tender and warm, looking at the bowl; then sorrow held in,
   looking at the bowl; then tender and warm, a small smile, looking at Tsumugi. Sayo speaks.* A face seen from
   behind gets none.
+* **A back's hands reach the prompt** (`steps.hands_line`). A back has no face to act with and the sheets have no
+  back view, so what the hands do is said from the same holds and gives the 3D poses the arms by, for a person the
+  guide shows turned away and a prop it shows: *Tsumugi is seen from behind. Tsumugi's two bare hands take the bowl
+  from Sayo, then hold it.* In 1-11 (frames 66-78) the finish painted her reaching arms as two rolling pins: a sleeve
+  to the wrist and a small stub, and nothing in the references or the words to say "hands". The 3D's own sleeve and
+  hand were part of it (see Sleeves and hands, above).
 * **The expression panels are matched by the acting** (`steps.acting_words`, `steps.acting_times`). Each
   character's panels are matched against her own acting, beat by beat: the face each beat shows, its feeling
   and action, and the delivery of her lines said in it, not the shot's one line alone. One still is painted

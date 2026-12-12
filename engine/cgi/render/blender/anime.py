@@ -421,6 +421,20 @@ def figure(kit: props.Kit, c: dict, frames: int):
     else:
         radii = [r(0.5, 0.38), r(0.46, 0.33), r(0.38, 0.28), r(0.47, 0.33), r(0.16, 0.14),
                  r(0.16), r(0.13), r(0.135), r(0.16), r(0.13), r(0.135)]
+    # the sleeve ends where the costume's words end it (look.sleeve: shoulder 0, wrist 1): the forearm past its
+    # cuff is bare, and a hand follows it. Every sleeve ran to the wrist before, ending in a small stub.
+    sleeve = float(lk.get("sleeve", 1.0))
+    shares = {sd: _forearm_share(sleeve, (j[f"elbow_{sd}"] - j[f"shoulder_{sd}"]).length,
+                                 (j[f"wrist_{sd}"] - j[f"elbow_{sd}"]).length) for sd in ("L", "R")}
+    cuffs: dict[str, tuple[float, float]] = {}                # the sleeve's radii where it ends
+    for sd, (ei, wi) in (("L", (6, 7)), ("R", (9, 10))):
+        t = shares[sd]
+        flare = 1.0 if t >= 1.0 else 1.15 if sleeve < 0.7 else 1.08       # a roll of cloth, or a wide cuff
+        cuffs[sd] = (flare * (radii[ei][0] + (radii[wi][0] - radii[ei][0]) * t),
+                     flare * (radii[ei][1] + (radii[wi][1] - radii[ei][1]) * t))
+        if not moving and t < 1.0:
+            verts[wi] = j[f"elbow_{sd}"] + (j[f"wrist_{sd}"] - j[f"elbow_{sd}"]) * t
+            radii[wi] = cuffs[sd]
     if moving:                                              # the jacket to the shoulders; the sleeves move
         keep = [0, 1, 2, 3, 4, 5, 8]
         skin_body(f"{name}.jacket", [verts[i] for i in keep], [(0, 1), (1, 2), (2, 3), (3, 4), (3, 5), (3, 6)],
@@ -463,15 +477,12 @@ def figure(kit: props.Kit, c: dict, frames: int):
         sx = 1 if side == "L" else -1
         hand_parent = root
         if moving:
-            hand_parent, el, wr = _moving_arm(name, side, j, moving[side], radii, jacket, root, frames)
-        d = (wr - el).normalized()
-        across = d.cross(Vector((0, 0, 1)))
-        across = across.normalized() if across.length > 1e-4 else Vector((sx, 0, 0))
-        palm = wr + d * 0.16 * H
-        tip = wr + d * 0.36 * H + Vector((0, 0, -0.03 * H))
-        thumb = palm + across * (sx * 0.08 * H) + d * 0.06 * H
-        skin_body(f"{name}.hand{side}", [wr - d * 0.04 * H, palm, tip, thumb], [(0, 1), (1, 2), (1, 3)],
-                  [r(0.055, 0.045), r(0.075, 0.04), r(0.055, 0.03), r(0.028)], skin_m, hand_parent, levels=2)
+            hand_parent, el, wr = _moving_arm(name, side, j, moving[side], radii, jacket, root, frames,
+                                              shares[side], cuffs[side], skin_m, band, H)
+        elif shares[side] < 1.0:
+            cuff = el + (wr - el) * shares[side]
+            _bare_forearm(name, side, cuff - (wr - el).normalized() * 0.05 * H, wr, skin_m, root, H, band)
+        _hand(name, side, wr, (wr - el).normalized(), sx, moving is not None, H, skin_m, hand_parent, band)
         an, toe = j[f"ankle_{side}"], j[f"toe_{side}"]
         skin_body(f"{name}.foot{side}", [an + Vector((0, 0, 0.03 * H)), toe], [(0, 1)],
                   [r(0.085, 0.07), r(0.075, 0.05)], white, root, levels=2)
@@ -502,19 +513,64 @@ def figure(kit: props.Kit, c: dict, frames: int):
     return root
 
 
-def _moving_arm(name: str, side: str, j: dict, track: list, radii: list, mat, root, frames: int):
+def _forearm_share(sleeve: float, upper: float, fore: float) -> float:
+    """The part of the forearm, from the elbow, that a sleeve reaching `sleeve` along the arm (shoulder 0, wrist 1)
+    covers: 1 when it runs to the wrist. Never less than a little: a sleeve ends past the elbow."""
+    at = upper / (upper + fore) if upper + fore > 0 else 0.53
+    share = (sleeve - at) / (1.0 - at)
+    return 1.0 if share >= 0.97 else max(0.08, share)
+
+
+BARE = {"child": (0.095, 0.07), "adult": (0.085, 0.065), "old": (0.09, 0.068)}   # the bare forearm's radii (x H),
+                                                                                  # at its cuff end and at the wrist
+HAND = {"child": 1.0, "adult": 1.15, "old": 1.1}                                  # a hand's size, as a share of H
+
+
+def _bare_forearm(name: str, side: str, start: Vector, wr: Vector, skin_m, parent, H: float, band: str):
+    """The forearm a sleeve leaves bare, from just inside the cuff to the wrist, in `parent`'s space."""
+    a, b = BARE[band]
+    return skin_body(f"{name}.bare{side}", [start, wr], [(0, 1)], [(a * H, a * H), (b * H, b * H)], skin_m, parent,
+                     levels=2)
+
+
+def _hand(name: str, side: str, wr: Vector, d: Vector, sx: int, in_arm: bool, H: float, skin_m, parent, band: str):
+    """A hand on the wrist, pointing along `d`: a palm that is wider than the wrist and thin, four fingers as one
+    tapering block, and a thumb that leaves the palm's base and stands apart from it. The old hand was a thin
+    stub half the width of the sleeve and a thumb a third of its own length: from behind, with a sleeve to the
+    wrist, it was a rolling pin. The thumb is on the inside (towards the other hand); in a moving arm's own
+    space the forearm's X runs to the figure's left, so the inside is -X on the left hand and +X on the right."""
+    k = HAND[band] * H
+    across = Vector((-1, 0, 0)) if in_arm else d.cross(Vector((0, 0, 1)))
+    across = across.normalized() if across.length > 1e-4 else Vector((-1, 0, 0))
+    palm = wr + d * 0.28 * k
+    tip = wr + d * 0.52 * k
+    root_of_thumb = wr + d * 0.08 * k + across * (sx * 0.10 * k)
+    tip_of_thumb = wr + d * 0.31 * k + across * (sx * 0.21 * k)
+    return skin_body(f"{name}.hand{side}", [wr - d * 0.03 * k, palm, tip, root_of_thumb, tip_of_thumb],
+                     [(0, 1), (1, 2), (0, 3), (3, 4)],
+                     [(0.085 * k, 0.07 * k), (0.14 * k, 0.06 * k), (0.095 * k, 0.04 * k),
+                      (0.06 * k, 0.05 * k), (0.042 * k, 0.036 * k)], skin_m, parent, levels=2)
+
+
+def _moving_arm(name: str, side: str, j: dict, track: list, radii: list, mat, root, frames: int,
+                share: float = 1.0, cuff: tuple[float, float] | None = None, skin_m=None, band: str = "adult",
+                H: float = 0.25):
     """One arm in two keyed pieces, as the plan's arm track has it ([elbow, wrist] per frame, figure space): the
     upper sleeve turns at the shoulder, the forearm follows the elbow and turns there. Each piece is built along
-    its own +Z, so a turn of +Z onto the bone poses it. Returns the forearm (the hand's parent) and the elbow and
-    wrist the hand is built on, in the forearm's own space."""
+    its own +Z, so a turn of +Z onto the bone poses it. The forearm's sleeve ends at its cuff (`share` of the
+    forearm, `cuff` its radii there) and the bare forearm that follows it is built on it, so it turns with it.
+    Returns the forearm (the hand's parent) and the elbow and wrist the hand is built on, in its own space."""
     k = 5 if side == "L" else 8                            # the sleeve's radii: shoulder, elbow, wrist
     sh = j[f"shoulder_{side}"]
     upper = (j[f"elbow_{side}"] - sh).length
     fore = (j[f"wrist_{side}"] - j[f"elbow_{side}"]).length
     up_ob = skin_body(f"{name}.sleeve{side}", [Vector((0, 0, 0)), Vector((0, 0, upper))], [(0, 1)],
                       [radii[k], radii[k + 1]], mat, root)
-    fo_ob = skin_body(f"{name}.forearm{side}", [Vector((0, 0, 0)), Vector((0, 0, fore))], [(0, 1)],
-                      [radii[k + 1], radii[k + 2]], mat, root)
+    fo_ob = skin_body(f"{name}.forearm{side}", [Vector((0, 0, 0)), Vector((0, 0, fore * share))], [(0, 1)],
+                      [radii[k + 1], cuff if cuff is not None and share < 1.0 else radii[k + 2]], mat, root)
+    if share < 1.0 and skin_m is not None:
+        _bare_forearm(name, side, Vector((0, 0, fore * share - 0.05 * H)), Vector((0, 0, fore)), skin_m, fo_ob, H,
+                      band)
     for ob in (up_ob, fo_ob):
         ob.rotation_mode = "QUATERNION"
     up_ob.location = sh
