@@ -20,6 +20,9 @@ DEFAULTS: dict[str, Any] = {
     "heartbeat_minutes": 5,
     "release_after_minutes": 20,
     "gpu_wait_minutes": 0,       # keep asking for a GPU this long (0: one round); nothing bills meanwhile
+    # A request that gave up may still be filled, minutes later, and the VM bills from then on: after the last
+    # request, look for one this long (seconds) and keep it (adopt_gpus, else gpus) rather than stop it.
+    "late_vm_wait_seconds": 120,
 }
 SESSION_PREFIX = "mochi-"               # every Colab VM session this engine opens is named so
 RUNNER_WORKFLOW = "colab-run.yml"       # the GitHub workflow that runs a waiting batch on a VM

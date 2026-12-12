@@ -1204,6 +1204,75 @@ def test_a_race_round_asks_each_bf16_gpu_in_turn_the_80_gb_a100_by_its_high_ram_
 
 
 @needs_ffmpeg
+def test_a_vm_that_comes_up_late_for_another_gpu_runs_the_test_and_the_report_names_that_gpu(tmp_path, capsys):
+    """12 Dec: the A100 request gave up, its VM came up while the next GPU was asked for, and the race stopped it
+    and asked again for two hours. It is kept: the test runs on it, the report says it was the A100 (not the GPU
+    that was being asked for), and nothing else was left up."""
+    pytest.importorskip("PIL")
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, grant=())
+    colab.gpus = ["A100", "L4", "G4"]
+    real = vm.run
+
+    def run(args, timeout=None):
+        if args[0] == "new":
+            vm.calls.append(args)
+            if args[args.index("--gpu") + 1] == "L4":              # the A100's request, minutes after it gave up
+                vm.orphans.append({"endpoint": "late-a100", "accelerator": "A100"})
+            return 1, "Read timed out."
+        return real(args, timeout)
+    vm.run = run
+    results, why = colab.attempt(t)
+    assert results is not None and results["gpu"] == "A100" and results["precision"] == "bf16", (results, why)
+    assert all(j["ok"] for j in results["jobs"].values()) and "spec" not in results and "adopted" not in results
+    assert _asks(vm) == [["A100"], ["L4"]]                          # G4 never asked: the test ran
+    assert "kept, and the test ran on it" in capsys.readouterr().out
+    assert vm.vms == {} and vm.orphans == []                         # stopped after the run, nothing else up
+
+
+@needs_ffmpeg
+def test_a_vm_that_comes_up_between_two_requests_is_not_mistaken_for_one_the_account_had(tmp_path):
+    """Each request is its own run: the account's VMs were listed when the RACE began, not at each request, or a
+    late VM that came up between two of them would be taken for the owner's, spared and left billing."""
+    pytest.importorskip("PIL")
+    proj, fr, rel, clock, kaggle, vm, colab, t, st = _race(tmp_path, grant=())
+    colab.gpus = ["A100", "L4"]
+    real_balance, calls = vm.balance, {"n": 0}
+
+    def balance():
+        calls["n"] += 1
+        if calls["n"] == 2:                                        # the second request is about to begin
+            vm.orphans.append({"endpoint": "late-a100", "accelerator": "A100"})
+        return real_balance()
+    vm.balance = balance
+    results, why = colab.attempt(t)
+    assert results is not None and results["gpu"] == "A100", (results, why)
+    assert any(c[0] == "adopt" and c[2] == "late-a100" for c in vm.calls)     # kept, not spared and forgotten
+
+
+def test_the_race_names_the_gpus_a_late_vm_may_be_kept_on():
+    from engine.providers.colab import config as cc
+    from engine.providers.kaggle import finish_test as ft
+    side = ft.ColabSide.__new__(ft.ColabSide)
+    side.runner = __import__("engine.providers.colab.runner", fromlist=["x"])
+    side.cfg = {**cc.DEFAULTS, "units_per_hour": {"A100": 5.4}, "late_vm_wait_seconds": 90}
+    side.gpus = ["H100", "A100", "L4", "A100:hm", "G4", "T4:hm"]
+    assert side._cfg("L4")["adopt_gpus"] == ["L4", "H100", "A100", "A100:hm", "G4"]          # no T4 for a bf16 ask
+    assert side._cfg("T4:hm")["adopt_gpus"] == ["T4:hm", "H100", "A100", "L4", "A100:hm", "G4"]   # a better one is fine
+    assert side._cfg("A100", last=False)["late_vm_wait_seconds"] == 0     # the next request is the wait
+    assert side._cfg("G4")["late_vm_wait_seconds"] == 90                  # the round's last request waits itself
+
+
+def test_a_refused_gpu_line_carries_a_short_excerpt_of_colabs_answer():
+    from engine.providers.kaggle import finish_test as ft
+    side = ft.ColabSide.__new__(ft.ColabSide)
+    assert side._refused("A100", "no GPU granted in time: A100: 503 Service Unavailable x4: the quota service is "
+                                 "busy (1 GPU VM(s) came up late and were stopped)") == \
+        "A100: Service Unavailable x4 (none free): the quota service is busy"
+    assert side._refused("A100", "no GPU granted in time: A100: 503 Service Unavailable") == \
+        "A100: Service Unavailable (none free)"
+
+
+@needs_ffmpeg
 def test_a_gpu_the_colab_plan_lacks_is_said_plainly_and_the_round_goes_on_at_once(tmp_path):
     """The owner, 30 Nov: check Colab's higher-end GPU. Each round asks the H100 first; Colab refuses it to an
     account whose plan lacks it at once, and the race says so in plain words (no CLI colours, which reached

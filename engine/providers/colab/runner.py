@@ -96,7 +96,10 @@ def stop_gpu_vms(cli, keep: set | None = None, why: str = "left behind") -> int 
 
 
 GPU_RETRY_SECONDS = 120          # between rounds of GPU requests, when the runner keeps asking
+LATE_POLL_SECONDS = 30           # while it waits, how often it looks for a VM Colab assigned to a request that gave up
+LATE_VM_WAIT_SECONDS = 120       # after its last round gave up: how long it still looks (colab.late_vm_wait_seconds)
 CPU = "CPU"                      # in colab.gpus: a CPU VM (no --gpu), for a finish run session after session
+ONE_SHAPE = frozenset({"L4"})    # GPUs Colab offers in one shape only: the CLI ignores --high-mem for them
 
 
 def gpu_wait_seconds(cfg: dict, now: float | None = None) -> float:
@@ -114,15 +117,81 @@ def _wait_cap(cfg: dict) -> float:
     return float(cfg["batch_hours"]) * 3600 + float(cfg["setup_minutes"]) * 60 + 1800
 
 
+def _spec_of(a: dict) -> str:
+    """A listed VM named as the config names a GPU: "A100", or "A100:hm" for the high-RAM shape."""
+    acc = str(a.get("accelerator", "")).upper()
+    return acc + (":hm" if a.get("shape") == "hm" and acc not in ONE_SHAPE else "")
+
+
+def adoptable(cfg: dict) -> list[str]:
+    """The GPUs a VM may be kept on when it comes up after its request gave up, best first: colab.adopt_gpus
+    (a finish race names the ones it may use, each already checked against the balance), else the GPUs the run
+    asks for (a batch is sized at the dearest of them). "NAME:hm" is the high-RAM shape."""
+    given = cfg.get("adopt_gpus")
+    if given is None:
+        hm = set(cfg.get("high_mem_gpus", []))
+        given = [g + (":hm" if g in hm else "") for g in cfg["gpus"]]
+    out = []
+    for g in given:
+        base, _, shape = str(g).partition(":")
+        base = base.upper()
+        if base != CPU:
+            out.append(base + (":hm" if shape == "hm" and base not in ONE_SHAPE else ""))
+    return out
+
+
+def _adopt_late(cli, session: str, before: set, allowed: list[str]) -> dict | None:
+    """A GPU VM Colab assigned after a request gave up (one the account did not have when this run began), of a
+    GPU the run may use, opened as `session` as if that request had returned it. It was asked for and bills until
+    it is stopped, so it is used, not stopped (29 Nov and 12 Dec: a late A100 ran idle for 1.8 units, then was
+    stopped, while the test went on asking for another). Its listing (endpoint, accelerator, shape), or None."""
+    found = cli.assignments() if allowed else None
+    late = sorted((a for a in found or [] if a["endpoint"] not in before and _spec_of(a) in allowed),
+                  key=lambda a: allowed.index(_spec_of(a)))
+    for a in late:
+        if cli.adopt(session, a["endpoint"]):
+            return a
+    return None
+
+
+def _wait_for_late(cli, session: str, before: set, allowed: list[str], seconds: float, sleep) -> dict | None:
+    """Look for a late VM (_adopt_late) now and every LATE_POLL_SECONDS until `seconds` are up."""
+    end = time.time() + seconds
+    while True:
+        kept = _adopt_late(cli, session, before, allowed)
+        left = end - time.time()
+        if kept or left <= 0:
+            return kept
+        sleep(min(LATE_POLL_SECONDS, left))
+
+
+def _answer(cli, mark: int, last: str) -> str:
+    """Why a GPU request failed: what Colab itself answered (the CLI's debug log, from `mark`), where the CLI
+    printed only its stock line for a 502, 503 or 504 (a hint about accepting the Colab Terms, which only a
+    first-time account needs: it hid the answer for two hours on 12 Dec); else the CLI's last line."""
+    said = "; ".join(cli.answers_since(mark))
+    if not said:
+        return last
+    if "Backend returned HTTP" in last:              # the stock line: Colab's own words are the news
+        return said
+    return f"{said[:150]} | {last}"                  # e.g. the plan refusal: both, Colab's words first
+
+
 def run_remote(cli: ColabCLI, cfg: dict, session: str, inputs_tgz: Path, batch_id: str, out_tgz: Path,
                packages: list[str], engine_set: str = "gpu", beat=None, gpu_wait: float = 0.0,
-               sleep=time.sleep) -> dict:
+               sleep=time.sleep, known: set | None = None) -> dict:
     """One VM: open it (first GPU that is granted), run the job, fetch the results, always stop it.
     With `gpu_wait` seconds, it keeps asking for the GPUs, round after round, until one is granted or the
     time is up: nothing bills until a VM comes up, and Colab's GPUs come and go by the hour.
 
+    A request that gave up may still be filled: Colab assigns the VM minutes later, and it bills from then on.
+    After each failed request, while it waits between rounds and for colab.late_vm_wait_seconds after the last,
+    the account's VMs are looked at; a VM that is new since the run began (not in `known`, the VMs the account
+    had then) and of a GPU in colab.adopt_gpus (else colab.gpus) is KEPT: opened as this run's session and used
+    in place of another request ("adopted": the result says so). Any other new GPU VM is stopped.
+
     The result says what really happened, including GPU VMs that came up after their request had
-    given up ("late_vms": they are stopped, but they ran and may have billed) and whether the
+    given up and were stopped ("late_vms": they ran and may have billed) and whether the
     account's VMs could be checked at all ("vms_unchecked"), and the rate Colab bills the VM at
     ("units_per_hour", read once it is up).
 
@@ -133,30 +202,47 @@ def run_remote(cli: ColabCLI, cfg: dict, session: str, inputs_tgz: Path, batch_i
     tried: list[str] = []
     late, unchecked, rounds = 0, False, 0
     cpu_only = all(str(g).upper() == CPU for g in cfg["gpus"])
-    before = {a["endpoint"] for a in (cli.assignments() or [])} if not cpu_only else set()
+    before = set(known) if known is not None else (
+        {a["endpoint"] for a in (cli.assignments() or [])} if not cpu_only else set())
+    allowed = [] if cpu_only else adoptable(cfg)
+    grace = 0.0 if cpu_only else float(cfg.get("late_vm_wait_seconds", LATE_VM_WAIT_SECONDS) or 0)
+    kept: dict | None = None
     ask_until = time.time() + max(0.0, float(gpu_wait or 0))
-    while gpu is None:
+    while gpu is None and kept is None:
         rounds, tried = rounds + 1, []
         for g in cfg["gpus"]:
             hm = ["--high-mem"] if g in cfg.get("high_mem_gpus", []) else []
             kind = [] if str(g).upper() == CPU else ["--gpu", g]
+            mark = cli.log_mark()
             code, out = cli.run(["new", "-s", session, *kind, *hm], timeout=2400)
             if code == 0:
                 gpu = g
                 break
             last = _ANSI.sub("", out.strip().splitlines()[-1]) if out.strip() else str(code)
-            tried.append(_redact(f"{g}: {last}")[:200])  # colours off first: Colab's answer fits the 200
+            tried.append(_redact(f"{g}: {_answer(cli, mark, last)}")[:300])  # colours off first: Colab's answer fits
             if cpu_only:
                 continue
+            kept = _adopt_late(cli, session, before, allowed)
+            if kept:
+                break
             n = stop_gpu_vms(cli, keep=before, why=f"that came up after the {g} request gave up")
             late, unchecked = late + (n or 0), unchecked or n is None
-        if gpu is None and time.time() + GPU_RETRY_SECONDS < ask_until:
+        if gpu is not None or kept is not None:
+            break
+        if time.time() + GPU_RETRY_SECONDS < ask_until:
             _log(f"no GPU in round {rounds} ({'; '.join(tried)}); asking again in "
                  f"{GPU_RETRY_SECONDS // 60} min, until {time.strftime('%H:%M', time.gmtime(ask_until))} UTC",
                  event="gpu.retry", level="warn", round=rounds)
-            sleep(GPU_RETRY_SECONDS)
-        elif gpu is None:
+            kept = _wait_for_late(cli, session, before, allowed, GPU_RETRY_SECONDS, sleep)
+        else:
+            kept = _wait_for_late(cli, session, before, allowed, grace, sleep)
             break
+    if kept:
+        gpu = str(kept["accelerator"]).upper()
+        _log(f"kept the {_spec_of(kept)} VM that came up after its request gave up, in place of another request",
+             event="vm.adopted", session=session, gpu=gpu, round=rounds)
+        n = stop_gpu_vms(cli, keep=before | {kept["endpoint"]}, why="beside the late VM that was kept")
+        late, unchecked = late + (n or 0), unchecked or n is None
     if gpu is None:
         error = (f"no GPU granted in time ({rounds} round(s) of requests): " if rounds > 1
                  else "no GPU granted in time: ") + "; ".join(tried)
@@ -165,13 +251,24 @@ def run_remote(cli: ColabCLI, cfg: dict, session: str, inputs_tgz: Path, batch_i
         return {"ok": False, "gpu": None, "late_vms": late, "vms_unchecked": unchecked, "error": error}
     t0 = time.time()
     rate = cli.rate()
-    _log(f"session {session} on {gpu}" + (f", billed {rate} units/h" if rate is not None else ""),
-         event="vm.granted", session=session, gpu=gpu, units_per_hour=rate)
+    _log(f"session {session} on {gpu}" + (", billed " + f"{rate} units/h" if rate is not None else ""),
+         event="vm.granted", session=session, gpu=gpu, units_per_hour=rate, adopted=bool(kept))
+    spec = _spec_of(kept) if kept else gpu + (":hm" if gpu in cfg.get("high_mem_gpus", []) and gpu not in ONE_SHAPE
+                                              else "")
+    got = {"gpu": gpu, "spec": spec, "adopted": bool(kept), "late_vms": late, "units_per_hour": rate}
     try:
-        code, out = cli.run(["upload", "-s", session, str(inputs_tgz), "/content/in.tar.gz"], timeout=1800)
+        mine = kept["endpoint"] if kept else (None if cpu_only else cli.endpoint(session))
+        if mine:              # a second VM may have come up while this one was asked for: it would bill all run
+            n = stop_gpu_vms(cli, keep=before | {mine}, why="that came up while this one was asked for")
+            got["late_vms"] = late + (n or 0)
+        for attempt in range(3 if kept else 1):       # a VM kept after the fact: its proxy may need a moment
+            code, out = cli.run(["upload", "-s", session, str(inputs_tgz), "/content/in.tar.gz"], timeout=1800)
+            if code == 0:
+                break
+            if attempt < 2 and kept:
+                sleep(15)
         if code != 0:
-            return {"ok": False, "gpu": gpu, "late_vms": late, "units_per_hour": rate,
-                    "error": f"upload failed: {out[-300:]}"}
+            return {**got, "ok": False, "error": f"upload failed: {out[-300:]}"}
         job = inputs_tgz.parent / "colab_job.py"
         job.write_text(JOB)
         deadline = time.time() + _wait_cap(cfg)
@@ -193,12 +290,11 @@ def run_remote(cli: ColabCLI, cfg: dict, session: str, inputs_tgz: Path, batch_i
         if "MOCHI-DONE" not in tail:
             # The job re-packs its outputs after every finished job: fetch what it made so far.
             partial = salvage(cli, session, out_tgz)
-            return {"ok": False, "partial": partial, "gpu": gpu, "late_vms": late, "units_per_hour": rate,
+            return {**got, "ok": False, "partial": partial,
                     "error": f"job did not finish (exit {code}): {tail[-600:]}", "seconds": time.time() - t0}
         if not _download(cli, session, out_tgz):
-            return {"ok": False, "gpu": gpu, "late_vms": late, "units_per_hour": rate,
-                    "error": "download failed twice", "seconds": time.time() - t0}
-        return {"ok": True, "gpu": gpu, "late_vms": late, "units_per_hour": rate, "seconds": time.time() - t0}
+            return {**got, "ok": False, "error": "download failed twice", "seconds": time.time() - t0}
+        return {**got, "ok": True, "seconds": time.time() - t0}
     finally:
         code, out = cli.run(["stop", "-s", session], timeout=300)
         _log(
@@ -392,13 +488,23 @@ def take_one(rel: Release, work: Path, cli: ColabCLI, cfg: dict, packages: list[
     return batch_id
 
 
+def _affordable(cfg: dict, bal: float, minutes: float, spec: str) -> bool:
+    """A run of `minutes` on `spec` fits the balance (the guard of run_inputs, at that GPU's own rate)."""
+    rates = cfg["units_per_hour"]
+    rate = float(rates.get(spec, rates.get(spec.partition(":")[0], 6.0)))
+    return bal >= float(cfg["min_balance_units"]) and \
+        (bal - 1.0) / rate * 3600 - float(cfg["setup_minutes"]) * 60 - 600 >= minutes * 60
+
+
 def run_inputs(cli: ColabCLI, cfg: dict, data: Path, batch_id: str, work: Path, packages: list[str],
-               minutes: float) -> tuple[dict | None, str]:
+               minutes: float, known: set | None = None) -> tuple[dict | None, str]:
     """One round of GPU requests (each of colab.gpus once) for a finish test's own inputs, outside the batches
     release: the test's worker and manifest in `data`, its run capped at `minutes`. (None, why) if no GPU was
     granted or the balance is too small for the run; else (the worker's results with gpu, vm_seconds and
     units_used, ""), whatever happened on the VM. The same guards as a batch: the minimum balance, enough
-    units for the whole cap at the dearest GPU's rate, and the VM always stopped."""
+    units for the whole cap at the dearest GPU's rate, and the VM always stopped. A VM that comes up after its
+    request gave up is kept (run_remote) only if it is of a GPU in colab.adopt_gpus (else colab.gpus) whose own
+    rate the balance covers for the whole cap too; `known`: the endpoints the account's VMs had before the race."""
     bal = cli.balance()
     if bal is None:
         return None, "could not read the Colab balance"
@@ -417,15 +523,18 @@ def run_inputs(cli: ColabCLI, cfg: dict, data: Path, batch_id: str, work: Path, 
     with tarfile.open(full, "w:gz") as t:
         for f in sorted((d / "in").iterdir()):
             t.add(f, arcname=f.name)
-    run_cfg = {**cfg, "batch_hours": minutes / 60}
+    run_cfg = {**cfg, "batch_hours": minutes / 60,
+               "adopt_gpus": [g for g in adoptable(cfg) if _affordable(cfg, bal, minutes, g)]}
     out_tgz = d / "out.tar.gz"
-    r = run_remote(cli, run_cfg, f"{SESSION_PREFIX}{batch_id[-11:]}", full, batch_id, out_tgz, packages, gpu_wait=0)
+    r = run_remote(cli, run_cfg, f"{SESSION_PREFIX}{batch_id[-11:]}", full, batch_id, out_tgz, packages, gpu_wait=0,
+                   known=known)
     if r.get("gpu") is None:
         if r.get("late_vms"):
             return None, f"{r['error']}: a GPU came up late, ran until stopped and may have billed"
         return None, r["error"]
     after = cli.balance()
-    usage = {"vm_seconds": round(r.get("seconds", 0) + 120), "gpu": r.get("gpu"),
+    usage = {"vm_seconds": round(r.get("seconds", 0) + 120), "gpu": r.get("gpu"), "spec": r.get("spec"),
+             "adopted": r.get("adopted", False),
              "units_used": round(bal - after, 2) if after is not None else None,
              "units_per_hour": r.get("units_per_hour")}
     _log(f"{batch_id}: {usage['units_used']} units used on {usage['gpu']}, balance now {after}",

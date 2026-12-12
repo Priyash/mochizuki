@@ -32,6 +32,8 @@ class FakeColab:
         self.gpu: dict[str, str] = {}
         self.orphans: list[dict] = []
         self.units_per_hour = rate                         # what `colab usage` says once a VM is up
+        self.alias: dict[str, str] = {}                    # session -> endpoint of a VM opened under that name later
+        self.said: list[str] = []                          # Colab's answers, as the CLI's log would show them
 
     def run(self, args, timeout=None):
         self.calls.append(args)
@@ -64,14 +66,36 @@ class FakeColab:
         return 1, f"unknown {args}"
 
     def assignments(self):                                 # Colab names a CPU VM's accelerator NONE
-        return [{"endpoint": k, "accelerator": "NONE" if v.startswith("CPU") else v}
+        return [{"endpoint": self.alias.get(k, k), "accelerator": "NONE" if v.startswith("CPU") else v}
                 for k, v in self.gpu.items() if k in self.vms] + self.orphans
 
     def unassign(self, endpoint):
         self.calls.append(["unassign", endpoint])
         self.orphans = [o for o in self.orphans if o["endpoint"] != endpoint]
-        self.vms.pop(endpoint, None)
+        for s in [s for s in self.vms if self.alias.get(s, s) == endpoint]:
+            self.vms.pop(s)
         return True
+
+    def adopt(self, session, endpoint):                    # the CLI's state written for a VM that came up late
+        self.calls.append(["adopt", session, endpoint])
+        found = next((o for o in self.orphans if o["endpoint"] == endpoint), None)
+        if found is None:
+            return False
+        self.orphans.remove(found)
+        self.vms[session] = self.root / session
+        shutil.rmtree(self.vms[session], ignore_errors=True)
+        self.vms[session].mkdir(parents=True)
+        self.gpu[session], self.alias[session] = found["accelerator"], endpoint
+        return True
+
+    def endpoint(self, session):
+        return self.alias.get(session, session) if session in self.vms else None
+
+    def log_mark(self):
+        return len(self.said)
+
+    def answers_since(self, mark, limit=3):
+        return self.said[mark:][-limit:]
 
     def stream(self, args, deadline, on_line=None):
         self.calls.append(args)
@@ -316,32 +340,95 @@ def test_a_refused_gpu_keeps_colabs_words_not_its_colours(tmp_path):
     assert r["error"].endswith("accelerator=A100&shape=hm: Service Unavailable"), r["error"]
 
 
-def test_a_gpu_that_comes_up_after_the_request_gave_up_is_stopped(tmp_path):
-    proj = _setup(tmp_path)[0]
+class _LateVm(FakeColab):
+    """Colab times the request out, and the VM comes up anyway (`accelerators`: what comes up, per request)."""
 
-    class Late(FakeColab):
-        def run(self, args, timeout=None):
-            if args[0] == "new":                         # the request times out, the VM appears anyway
-                self.calls.append(args)
-                self.orphans.append({"endpoint": "late-" + args[args.index("--gpu") + 1],
-                                     "accelerator": args[args.index("--gpu") + 1]})
-                return 1, "Read timed out."
-            return super().run(args, timeout)
-    fc = Late(tmp_path / "vms")
-    r = cb.run_remote(fc, cb.settings(proj), "mochi-x", tmp_path / "none.tgz", "b", tmp_path / "o.tgz", [])
-    assert r["gpu"] is None
-    assert ["unassign", "late-A100"] in fc.calls and ["unassign", "late-L4"] in fc.calls
+    def __init__(self, root, accelerators=None, **kw):
+        super().__init__(root, **kw)
+        self.accelerators, self.came = accelerators, 0
+
+    def run(self, args, timeout=None):
+        if args[0] == "new":
+            self.calls.append(args)
+            asked = args[args.index("--gpu") + 1]
+            for acc in (self.accelerators or [asked]):
+                self.orphans.append({"endpoint": f"late-{acc}-{self.came}", "accelerator": acc})
+                self.came += 1
+            return 1, "Read timed out."
+        if args[0] == "upload":                          # these tests end where the job would start
+            self.calls.append(args)
+            return 1, "stopped here"
+        return super().run(args, timeout)
+
+
+def _nowait(_seconds):
+    pass
+
+
+def test_a_gpu_that_comes_up_after_the_request_gave_up_is_kept_and_used(tmp_path):
+    """12 Dec: the A100 request gave up with Bad Gateway, the VM came up minutes later and billed 1.8 units idle
+    before the runner stopped it and asked again. It was asked for: the run opens its session on it instead."""
+    proj = _setup(tmp_path)[0]
+    fc = _LateVm(tmp_path / "vms")
+    r = cb.run_remote(fc, cb.settings(proj), "mochi-x", tmp_path / "none.tgz", "b", tmp_path / "o.tgz", [],
+                      sleep=_nowait)
+    assert r["gpu"] == "A100" and r["spec"] == "A100" and r["adopted"] is True, r
+    assert [c[-1] for c in fc.calls if c[0] == "new"] == ["A100"]                  # no second request after it
+    assert ["adopt", "mochi-x", "late-A100-0"] in fc.calls
+    assert len([c for c in fc.calls if c[0] == "upload"]) == 3                      # a kept VM's upload is retried
+    assert all(c[:3] == ["upload", "-s", "mochi-x"] for c in fc.calls if c[0] == "upload")   # on its own session
+    assert ["stop", "-s", "mochi-x"] in fc.calls and fc.vms == {} and fc.orphans == []   # and stopped after it
+    assert r["error"].startswith("upload failed")
+
+
+def test_a_late_vm_of_a_gpu_the_run_does_not_use_is_stopped(tmp_path):
+    proj = _setup(tmp_path)[0]
+    fc = _LateVm(tmp_path / "vms", accelerators=["H100"])        # asked A100 and L4; an H100 comes up
+    r = cb.run_remote(fc, cb.settings(proj), "mochi-x", tmp_path / "none.tgz", "b", tmp_path / "o.tgz", [],
+                      sleep=_nowait)
+    assert r["gpu"] is None and not [c for c in fc.calls if c[0] in ("adopt", "upload")]
+    assert ["unassign", "late-H100-0"] in fc.calls and ["unassign", "late-H100-1"] in fc.calls
     assert fc.orphans == []
     assert r["late_vms"] == 2 and "came up late" in r["error"]    # it never says "no GPU" alone after one ran
 
 
+def test_a_second_late_vm_is_stopped_beside_the_one_kept(tmp_path):
+    proj = _setup(tmp_path)[0]
+    fc = _LateVm(tmp_path / "vms", accelerators=["L4", "A100"])  # both come up for the A100 request
+    r = cb.run_remote(fc, cb.settings(proj), "mochi-x", tmp_path / "none.tgz", "b", tmp_path / "o.tgz", [],
+                      sleep=_nowait)
+    assert r["gpu"] == "A100" and r["adopted"] and r["late_vms"] == 1     # the config's first choice is kept
+    assert ["adopt", "mochi-x", "late-A100-1"] in fc.calls and ["unassign", "late-L4-0"] in fc.calls
+    assert ["unassign", "late-A100-1"] not in fc.calls[:fc.calls.index(["stop", "-s", "mochi-x"])]   # until the end
+
+
+def test_a_kept_vm_must_be_a_gpu_the_listed_shape_and_all(tmp_path):
+    """A high-RAM A100 is not the A100 the run asked for: a late VM is kept by its GPU AND its shape (the L4, one
+    shape only, by its GPU)."""
+    proj = _setup(tmp_path)[0]
+    runner = cb.runner
+    std, hm = {"accelerator": "A100", "shape": "std"}, {"accelerator": "A100", "shape": "hm"}
+    assert runner._spec_of(std) == "A100" and runner._spec_of(hm) == "A100:hm"
+    assert runner._spec_of({"accelerator": "L4", "shape": "hm"}) == "L4"
+    assert runner._spec_of({"accelerator": "A100"}) == "A100"                      # an old listing: no shape key
+    cfg = {**cb.settings(proj), "gpus": ["A100", "L4"], "high_mem_gpus": ["A100"]}
+    assert runner.adoptable(cfg) == ["A100:hm", "L4"]
+    assert runner.adoptable({**cfg, "adopt_gpus": ["H100", "A100:hm", "CPU", "a100"]}) == ["H100", "A100:hm", "A100"]
+    assert runner.adoptable({**cfg, "gpus": ["CPU"], "high_mem_gpus": []}) == []
+    fc = FakeColab(tmp_path / "vms")
+    fc.orphans = [{"endpoint": "std-a100", "accelerator": "A100", "shape": "std"}]
+    assert runner._adopt_late(fc, "s", set(), ["A100:hm"]) is None                    # right GPU, wrong shape
+    assert runner._adopt_late(fc, "s", {"std-a100"}, ["A100"]) is None               # already there at the start
+    assert runner._adopt_late(fc, "s", set(), ["A100"])["endpoint"] == "std-a100"
+
+
 class _Late(FakeColab):
-    """Every GPU request times out, and the VM appears anyway (it bills until stopped)."""
+    """Every GPU request times out, and an H100 appears anyway (it bills until stopped)."""
     def run(self, args, timeout=None):
         if args[0] == "new":
             self.calls.append(args)
             gpu = args[args.index("--gpu") + 1]
-            self.orphans.append({"endpoint": "late-" + gpu, "accelerator": gpu})
+            self.orphans.append({"endpoint": "late-" + gpu, "accelerator": "H100"})   # not one the run may keep
             self.bal -= 0.5
             return 1, "Read timed out."
         return super().run(args, timeout)
@@ -481,7 +568,8 @@ def test_the_runner_keeps_asking_for_a_gpu_until_one_is_granted(tmp_path, monkey
     fc = _GrantsLate(tmp_path / "vms", at=3, clock=clock)
     r = cb.run_remote(fc, cb.settings(proj), "mochi-x", tmp_path / "none.tgz", "b", tmp_path / "o.tgz", [],
                       gpu_wait=3600, sleep=clock.sleep)
-    assert r["gpu"] == "A100" and clock.slept == [cb.runner.GPU_RETRY_SECONDS] * 2   # rounds 1 and 2 failed
+    assert r["gpu"] == "A100" and sum(clock.slept) == 2 * cb.runner.GPU_RETRY_SECONDS   # rounds 1 and 2 failed
+    assert max(clock.slept) == cb.runner.LATE_POLL_SECONDS      # each wait looks for a late VM every few seconds
 
 
 def test_the_runner_stops_asking_when_its_wait_is_over_and_nothing_billed(tmp_path, monkeypatch):
@@ -494,6 +582,247 @@ def test_the_runner_stops_asking_when_its_wait_is_over_and_nothing_billed(tmp_pa
     assert r["gpu"] is None and "round(s) of requests" in r["error"] and "Bad Gateway" in r["error"]
     assert clock.now - 1_800_000_000.0 < 900 + 2 * 60 + cb.runner.GPU_RETRY_SECONDS    # it never overstays
     assert r["late_vms"] == 0
+
+
+class _ComesUp(FakeColab):
+    """Every request fails; a VM Colab assigned to the first comes up `after` seconds later (by the clock)."""
+
+    def __init__(self, root, clock, after, accelerator="A100"):
+        super().__init__(root, grant=())
+        self.clock, self.after, self.accelerator, self.asked, self.came = clock, after, accelerator, 0, False
+
+    def run(self, args, timeout=None):
+        if args[0] == "new":
+            self.asked += 1
+            self.clock.now += 60                          # each request takes a while to fail
+            self.calls.append(args)
+            if self.asked == 1:
+                self.since = self.clock.now
+            return 1, "accelerator=A100: Bad Gateway"
+        if args[0] == "upload":
+            self.calls.append(args)
+            return 1, "stopped here"
+        return super().run(args, timeout)
+
+    def assignments(self):
+        if self.asked and not self.came and self.clock.now - self.since >= self.after:
+            self.came = True                              # comes up once
+            self.orphans.append({"endpoint": "late-vm", "accelerator": self.accelerator})
+        return super().assignments()
+
+
+def test_the_wait_between_rounds_keeps_a_vm_that_comes_up_meanwhile(tmp_path, monkeypatch):
+    proj = _setup(tmp_path)[0]
+    clock = _Clock()
+    monkeypatch.setattr(cb.runner.time, "time", clock.time)
+    fc = _ComesUp(tmp_path / "vms", clock, after=100)             # while the runner waits for its second round
+    r = cb.run_remote(fc, cb.settings(proj), "mochi-x", tmp_path / "none.tgz", "b", tmp_path / "o.tgz", [],
+                      gpu_wait=3600, sleep=clock.sleep)
+    assert r["adopted"] and r["gpu"] == "A100", r
+    assert fc.asked == 2 and sum(clock.slept) < cb.runner.GPU_RETRY_SECONDS   # round 1 only, and the wait cut short
+    assert ["adopt", "mochi-x", "late-vm"] in fc.calls
+
+
+def test_a_run_that_is_giving_up_waits_a_little_for_a_vm_that_may_still_come_up(tmp_path, monkeypatch):
+    proj = _setup(tmp_path)[0]
+    clock = _Clock()
+    monkeypatch.setattr(cb.runner.time, "time", clock.time)
+    cfg = {**cb.settings(proj), "late_vm_wait_seconds": 150}
+    fc = _ComesUp(tmp_path / "vms", clock, after=100)             # 100 s after the first request: during round 1
+    r = cb.run_remote(fc, cfg, "mochi-x", tmp_path / "none.tgz", "b", tmp_path / "o.tgz", [], sleep=clock.sleep)
+    assert r["adopted"] and fc.asked == 2, r
+    none = _ComesUp(tmp_path / "vms2", clock, after=10_000)       # never
+    t0 = clock.now
+    r = cb.run_remote(none, cfg, "mochi-x", tmp_path / "none.tgz", "b", tmp_path / "o.tgz", [], sleep=clock.sleep)
+    assert r["gpu"] is None and clock.now - t0 == 2 * 60 + 150 and not r.get("late_vms")   # the wait, then it ends
+    off = _ComesUp(tmp_path / "vms3", clock, after=0)
+    r = cb.run_remote(off, {**cfg, "late_vm_wait_seconds": 0}, "mochi-x", tmp_path / "none.tgz", "b",
+                      tmp_path / "o.tgz", [], sleep=clock.sleep)
+    assert r["adopted"], "the look after each failed request needs no wait at all"
+
+
+def test_a_second_vm_that_came_up_while_the_request_was_asked_is_stopped_before_the_run(tmp_path):
+    """The outage ended: a request that had given up is filled at the moment the next one is granted. The extra VM
+    would bill for the whole run, so it is stopped as soon as the granted one is known (by its endpoint)."""
+    proj = _setup(tmp_path)[0]
+
+    class TwoVms(FakeColab):
+        def run(self, args, timeout=None):
+            if args[0] == "new":                          # granted, and another VM comes up beside it
+                self.orphans.append({"endpoint": "late-H100", "accelerator": "H100"})
+            if args[0] == "upload":
+                self.calls.append(args)
+                return 1, "stopped here"
+            return super().run(args, timeout)
+    fc = TwoVms(tmp_path / "vms", grant=("A100",))
+    r = cb.run_remote(fc, cb.settings(proj), "mochi-x", tmp_path / "none.tgz", "b", tmp_path / "o.tgz", [])
+    kinds = [c[0] for c in fc.calls]
+    assert kinds.index("unassign") < kinds.index("upload") and ["unassign", "late-H100"] in fc.calls
+    assert ["unassign", "mochi-x"] not in fc.calls[:kinds.index("upload")]       # never the granted one
+    assert r["gpu"] == "A100" and r["adopted"] is False and r["late_vms"] == 1
+
+
+def test_a_refusal_says_what_colab_answered_not_the_clis_stock_hint(tmp_path):
+    """12 Dec: every 503 reached the log as the CLI's hint about accepting the Colab Terms (a first-time account's),
+    and what Colab said was thrown away. Its answer is in the CLI's log."""
+    proj = _setup(tmp_path)[0]
+    hint = ("[colab] Backend returned HTTP 503 while allocating A100 GPU. If this is a newly entitled or first-time "
+            "Colab account, open https://colab.research.google.com/ once in a browser to accept the Colab Terms of "
+            "Service. Otherwise, capacity for this runtime may be temporarily unavailable; wait and retry.")
+
+    class Hint(FakeColab):
+        def run(self, args, timeout=None):
+            if args[0] == "new":
+                self.calls.append(args)
+                self.said.append("503 Service Unavailable x4: the quota service is busy")
+                return 1, hint
+            return super().run(args, timeout)
+    r = cb.run_remote(Hint(tmp_path / "vms"), {**cb.settings(proj), "gpus": ["A100"]}, "mochi-x",
+                      tmp_path / "none.tgz", "b", tmp_path / "o.tgz", [])
+    assert r["error"] == "no GPU granted in time: A100: 503 Service Unavailable x4: the quota service is busy", r
+    assert "Terms" not in r["error"]
+    quiet = FakeColab(tmp_path / "vm2", grant=())                    # no answer in the log: the CLI's own line
+    r = cb.run_remote(quiet, {**cb.settings(proj), "gpus": ["A100"]}, "mochi-x", tmp_path / "none.tgz", "b",
+                      tmp_path / "o.tgz", [])
+    assert r["error"] == "no GPU granted in time: A100: [colab] Backend rejected accelerator"
+
+
+def test_a_plan_refusal_keeps_both_what_colab_said_and_the_clis_line(tmp_path):
+    proj = _setup(tmp_path)[0]
+
+    class Plan(FakeColab):
+        def run(self, args, timeout=None):
+            if args[0] == "new":
+                self.calls.append(args)
+                self.said.append("400 Bad Request: not entitled to H100")
+                return 1, "[colab] Backend rejected accelerator 'H100'. You may not have quota or entitlement."
+            return super().run(args, timeout)
+    r = cb.run_remote(Plan(tmp_path / "vms"), {**cb.settings(proj), "gpus": ["H100"]}, "mochi-x",
+                      tmp_path / "none.tgz", "b", tmp_path / "o.tgz", [])
+    assert r["error"].startswith("no GPU granted in time: H100: 400 Bad Request: not entitled to H100 | ")
+    assert "Backend rejected accelerator" in r["error"]               # the race still knows it for a plan refusal
+
+
+_LOG = """\
+2026-12-12 10:10:01,100 - colab_cli.client - DEBUG - Request: GET /tun/m/assign?nbh=1&variant=GPU&accelerator=A100
+2026-12-12 10:10:01,200 - colab_cli.client - DEBUG - Params: {'authuser': '0'}
+2026-12-12 10:10:01,900 - colab_cli.client - DEBUG - Response: 200 OK
+2026-12-12 10:10:01,901 - colab_cli.client - DEBUG - Response Body: {"xsrf": "x"}
+2026-12-12 10:10:02,000 - colab_cli.client - DEBUG - Request: POST /tun/m/assign?nbh=1&variant=GPU&accelerator=A100
+2026-12-12 10:10:02,001 - colab_cli.client - DEBUG - Request Headers: {'Authorization': 'Bearer REDACTED'}
+2026-12-12 10:10:12,000 - colab_cli.client - DEBUG - Response: 503 Service Unavailable
+2026-12-12 10:10:12,001 - colab_cli.client - DEBUG - Response Headers: {'content-type': 'text/html'}
+2026-12-12 10:10:12,002 - colab_cli.client - DEBUG - Response Body: <html><body><h1>Service   Unavailable</h1>
+<p>try again; contact someone@example.com</p></body></html>
+2026-12-12 10:10:22,000 - colab_cli.client - DEBUG - Request: POST /tun/m/assign?nbh=1&variant=GPU&accelerator=A100
+2026-12-12 10:10:32,000 - colab_cli.client - DEBUG - Response: 503 Service Unavailable
+2026-12-12 10:10:32,002 - colab_cli.client - DEBUG - Response Body: <html><body><h1>Service   Unavailable</h1>
+<p>try again; contact someone@example.com</p></body></html>
+2026-12-12 10:10:40,000 - colab_cli.client - DEBUG - Request: GET /v1/other
+2026-12-12 10:10:40,500 - colab_cli.client - DEBUG - Response: 500 Server Error
+2026-12-12 10:10:41,000 - urllib3.connectionpool - DEBUG - "POST /tun/m/assign?nbh=1 HTTP/1.1" 503 None
+"""
+
+
+def test_colabs_answers_are_read_back_from_the_clis_log(tmp_path):
+    log = tmp_path / "colab.log"
+    log.write_text("2026-12-12 09:00:00,000 - x - DEBUG - Response: 503 Old\n")      # before this command
+    cli = cb.ColabCLI()
+    cli.LOG = str(log)
+    mark = cli.log_mark()
+    assert cli.answers_since(mark) == []
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(_LOG)
+    said = cli.answers_since(mark)
+    assert said == ["503 Service Unavailable x2: Service Unavailable try again; contact <account>"], said
+    assert "example.com" not in said[0] and "Bearer" not in said[0]              # emails masked; headers never read
+    cli.LOG = str(tmp_path / "missing.log")
+    assert cli.log_mark() == 0 and cli.answers_since(0) == []                    # no log, no answer, no error
+
+
+def test_the_session_a_granted_vm_was_opened_as_is_found_by_its_endpoint(tmp_path):
+    cli = cb.ColabCLI()
+    cli.SESSIONS = str(tmp_path / "sessions.json")
+    assert cli.endpoint("mochi-x") is None                                         # no file
+    (tmp_path / "sessions.json").write_text(json.dumps({"mochi-x": {"endpoint": "gpu-a100-s-abc", "token": "T"}}))
+    assert cli.endpoint("mochi-x") == "gpu-a100-s-abc" and cli.endpoint("mochi-y") is None
+    (tmp_path / "sessions.json").write_text("{not json")
+    assert cli.endpoint("mochi-x") is None
+
+
+def test_adopting_a_vm_writes_the_clis_session_for_it(tmp_path, monkeypatch):
+    """The snippet the runner runs in the CLI's own Python, against a stub of the CLI's package: it lists the
+    account's VMs, finds the one asked for by its endpoint and stores a session under the run's name; an endpoint
+    that is gone exits 3."""
+    pkg = tmp_path / "stub" / "colab_cli"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "auth.py").write_text("class AuthProvider:\n    ADC = 1\ndef get_credentials(a, provider=None):\n"
+                                 "    return None\n")
+    (pkg / "client.py").write_text(
+        "class Prod: pass\n"
+        "class E:\n"
+        "    def __init__(self, v): self.value = v; self.name = v\n"
+        "class P:\n"
+        "    token, url = 'TOK', 'https://proxy'\n"
+        "    def expires_at(self): return 'LATER'\n"
+        "class A:\n"
+        "    endpoint = 'gpu-a100-s-late'; accelerator = E('A100'); machine_shape = E('HIGH_RAM')\n"
+        "    runtime_proxy_info = P()\n"
+        "class Client:\n"
+        "    def __init__(self, *a): pass\n"
+        "    def list_assignments(self): return [A()]\n"
+        "    def unassign(self, e): pass\n")
+    (pkg / "state.py").write_text(
+        "import json, os\n"
+        "class SessionState:\n"
+        "    def __init__(self, **kw): self.kw = kw\n"
+        "class StateStore:\n"
+        "    def add(self, s): open(os.environ['STUB_STORE'], 'w').write(json.dumps(s.kw))\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "stub"))
+    monkeypatch.setenv("STUB_STORE", str(tmp_path / "stored.json"))
+    cli = cb.ColabCLI()
+    assert cli.adopt("mochi-x", "gpu-a100-s-late") is True
+    stored = json.loads((tmp_path / "stored.json").read_text())
+    assert stored == {"name": "mochi-x", "token": "TOK", "url": "https://proxy", "endpoint": "gpu-a100-s-late",
+                      "token_expires_at": "LATER", "variant": "GPU", "accelerator": "A100",
+                      "machine_shape": "HIGH_RAM"}
+    assert cli.adopt("mochi-x", "gone-since") is False
+    assert cli.assignments() == [{"endpoint": "gpu-a100-s-late", "accelerator": "A100", "shape": "hm"}]
+
+
+def test_a_kept_late_vm_must_be_one_the_balance_covers_at_its_own_rate(tmp_path):
+    """The finish race asks one GPU at a time, so a VM of another GPU may come up while a cheap one is asked for:
+    it is kept only if the balance covers the whole run at ITS rate (150 minutes at the H100's 18/h need 45
+    units: 40 do not cover it, the A100's 5.4/h and the L4's 1.71/h they do)."""
+    proj = _setup(tmp_path)[0]
+    cfg = {**cb.settings(proj), "units_per_hour": {"A100": 5.4, "L4": 1.71, "H100": 18.05}}
+    afford = cb.runner._affordable
+    assert afford(cfg, 40.0, 150, "A100") and afford(cfg, 40.0, 150, "L4")
+    assert not afford(cfg, 40.0, 150, "H100") and afford(cfg, 95.0, 150, "H100")
+    assert not afford(cfg, 2.0, 150, "L4")                          # under the minimum balance: none
+    assert afford({**cfg, "units_per_hour": {"A100:hm": 7.52}}, 40.0, 150, "A100:hm")
+
+    class Asked(FakeColab):
+        def run(self, args, timeout=None):
+            if args[0] == "new":
+                self.calls.append(args)
+                self.orphans += [{"endpoint": "late-H100", "accelerator": "H100"},
+                                 {"endpoint": "late-A100", "accelerator": "A100"}]
+                return 1, "Read timed out."
+            if args[0] == "upload":
+                self.calls.append(args)
+                return 1, "stopped here"
+            return super().run(args, timeout)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "manifest.json").write_text(json.dumps({"batch_id": "ft-x", "jobs": [], "deadline_seconds": 1}))
+    fc = Asked(tmp_path / "vm", balance=40.0)
+    run_cfg = {**cfg, "gpus": ["L4"], "adopt_gpus": ["L4", "H100", "A100"]}      # the H100 would come first
+    rj, why = cb.run_inputs(fc, run_cfg, data, "ft-x", tmp_path / "w", [], 150)
+    assert ["adopt", "mochi-ft-x", "late-A100"] in fc.calls                # the H100 is skipped, the A100 kept
+    assert ["unassign", "late-H100"] in fc.calls
+    assert rj is not None and rj["adopted"] is True and rj["spec"] == "A100" and rj["gpu"] == "A100"
 
 
 def test_the_gpu_wait_fits_the_github_job_or_is_one_round(tmp_path, monkeypatch):

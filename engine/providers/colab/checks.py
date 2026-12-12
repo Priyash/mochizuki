@@ -183,6 +183,7 @@ def gpu_probe(cli: ColabCLI, gpus=None, wait_s: int = 900) -> dict:
         s = f"{SESSION_PREFIX}probe-{g.lower()}"
         t0 = time.time()
         g_label = g + (":hm" if opt == "hm" else "")
+        mark = cli.log_mark()
         code, out = cli.run(["new", "-s", s, "--gpu", g, *(["--high-mem"] if opt == "hm" else [])],
                             timeout=wait_s + 60)
         took = round(time.time() - t0)
@@ -199,6 +200,9 @@ def gpu_probe(cli: ColabCLI, gpus=None, wait_s: int = 900) -> dict:
         else:
             last = re.sub(r"\x1b\[[0-9;]*m", "", out.strip().splitlines()[-1] if out.strip() else str(code))
             rep["gpus"][g_label] = {"granted": False, "seconds": took, "error": _redact(last)[-250:]}
+            said = cli.answers_since(mark)               # the CLI prints a stock line for a 502/503/504: Colab's own
+            if said:                                     # answer is in its log
+                rep["gpus"][g_label]["colab_said"] = said
             stop_gpu_vms(cli, why=f"that came up after the {g} request gave up")
         r_ = rep["gpus"][g_label]
         _log(f"{g_label}: {r_}", event="probe.gpu", gpu=g_label, granted=r_["granted"],
