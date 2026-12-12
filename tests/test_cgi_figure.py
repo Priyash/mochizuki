@@ -7,7 +7,7 @@ import math
 import pytest
 
 from engine.cgi import plan as planner
-from engine.cgi.staging import figure
+from engine.cgi.staging import costume, figure
 
 
 def test_anime_proportions_by_age():
@@ -74,3 +74,30 @@ def test_the_maquette_is_still_there_if_wanted(proj):
     proj.config.setdefault("cgi", {})["stand_in"] = "maquette"
     c = planner.build(proj, "1-05", preview=True)["characters"][0]
     assert c["figure"] is None and c["stand_in"] == "maquette"
+
+
+def test_a_costumes_words_say_how_long_its_sleeves_are():
+    """The 3D ran every sleeve to the wrist and ended it in a small stub, whatever the costume (and, seen from
+    behind, the finish painted that as a rolling pin): the words the finish is given for the person say the sleeve."""
+    said = {"an indigo jacket with wide three-quarter sleeves over a cream top": costume.THREE_QUARTER,
+            "a faded indigo work kimono with its sleeves rolled back": costume.ROLLED,
+            "a shirt with the sleeves pushed up to the elbow": costume.ROLLED,
+            "a long-sleeved shirt, sleeves rolled up": costume.ROLLED,       # rolled wins over long
+            "a jacket with 3/4 sleeves": costume.THREE_QUARTER,
+            "a short-sleeved shirt": costume.ELBOW, "a sleeveless vest": costume.ELBOW,
+            "a kimono with long sleeves": costume.LONG,
+            "a long coat": None, "a blue dress": None, "": None}
+    assert {t: costume.sleeve_reach(t) for t in said} == said
+    who = {"tsumugi_ch1": "A", "tsumugi_ch3": "C", "sayo": "S"}
+    assert [costume.costume_line(who, "tsumugi", c) for c in (1, 2, 3, 4)] == ["A", "A", "C", "C"]
+    assert costume.costume_line(who, "sayo", 2) == "S" and costume.costume_line(who, "akari", 1) == ""
+
+
+def test_the_plan_gives_each_figure_the_sleeve_its_costume_says(proj):
+    look = {c["name"]: c["look"] for c in planner.build(proj, "1-11", preview=True)["characters"]}
+    assert look["sayo"]["sleeve"] == costume.ROLLED                    # "its sleeves rolled back"
+    assert look["tsumugi"]["sleeve"] == costume.THREE_QUARTER          # "wide three-quarter sleeves"
+    proj.config["cgi"]["characters"]["sayo"]["look"]["1"]["sleeve"] = 1.0     # the film's own look.sleeve wins
+    proj.config["engines"]["ai_finish"]["who"]["tsumugi_ch1"] = "Tsumugi, a girl in a blue dress"   # silent: unset
+    look = {c["name"]: c["look"] for c in planner.build(proj, "1-11", preview=True)["characters"]}
+    assert look["sayo"]["sleeve"] == 1.0 and "sleeve" not in look["tsumugi"]

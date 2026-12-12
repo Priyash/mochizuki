@@ -21,7 +21,7 @@ from .acting import direction as dirn
 from .acting import holds, retarget, timing
 from .acting.capture import Track, resample, smooth
 from .config import by_chapter, settings, work_dir
-from .staging import figure, layout, palette
+from .staging import costume, figure, layout, palette
 
 POSTURE_HEAD = {"standing": 0.9, "walking": 0.9, "kneeling": 0.54, "seiza": 0.52}   # eye height / body height
 POSTURE_HANDS = {"standing": 0.55, "walking": 0.55, "kneeling": 0.36, "seiza": 0.34}
@@ -50,6 +50,14 @@ def _add(a, b, k=1.0):
 
 
 # ---------------------------------------------------------------- characters
+def costume_words(p) -> dict:
+    """The words the finish is given for each person and thing (engines.ai_finish.who): the costume's, whose
+    sleeves the 3D stand-in follows (staging/costume.py)."""
+    finish = (p.config.get("engines") or {}).get("ai_finish") or {}
+    who = finish.get("who")
+    return who if isinstance(who, dict) else {}
+
+
 def character_entries(p, cfg: dict, d, chapter: int, the_set: dict) -> list[dict]:
     """Who is in the shot, where, in what posture, and as what: a model file if there is one, else a
     procedural anime figure (engine/cgi/staging/figure.py) whose joints the camera and eyelines use."""
@@ -65,6 +73,10 @@ def character_entries(p, cfg: dict, d, chapter: int, the_set: dict) -> list[dict
         model_path = (p.root / model) if model else None
         has_model = bool(model_path and model_path.exists())
         look = dict(by_chapter(spec.get("look", {}), chapter, {}) or {})
+        if "sleeve" not in look:                           # the costume's words say how long it is (look.sleeve wins)
+            reach = costume.sleeve_reach(costume.costume_line(costume_words(p), name, chapter))
+            if reach is not None:
+                look["sleeve"] = reach
         fig = None
         stand_in = cfg.get("stand_in", "anime")
         if not spec.get("procedural") and not has_model and stand_in == "anime":

@@ -20,7 +20,7 @@ from engine.cgi.acting import capture as cap
 from engine.cgi.acting import direction as dirn
 from engine.cgi.acting import retarget, timing
 from engine.cgi.render import runner as rnd
-from engine.cgi.staging import layout
+from engine.cgi.staging import figure, layout
 from engine.project import Project, Shot
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
@@ -448,6 +448,41 @@ def test_real_blender_builds_and_renders_a_frame(proj, monkeypatch):
     r = rnd.render_shot(p, "1-11", preview=True, frames=(70, 70))
     assert Path(r["blend"]).exists() and Path(r["clip"]).exists()
     subprocess.run([BPY, "-c", "import bpy"], check=True)
+
+
+@pytest.mark.skipif(not BPY, reason="set MOCHI_BPY_PYTHON to a Python with the bpy module to run real Blender")
+def test_a_sleeve_ends_at_its_cuff_and_a_hand_follows_the_bare_forearm(tmp_path):
+    """Every sleeve ran to the wrist and ended in a small stub: seen from behind it was a rolling pin (1-11, frames
+    66-78). look.sleeve ends it at the cuff, the bare forearm follows, and the hand is a palm, fingers and a thumb."""
+    render_dir = Path(rnd.__file__).parent
+    sk = figure.skeleton(1.2, 7, "standing", arms="front")
+    script = tmp_path / "sleeves.py"
+    script.write_text(textwrap.dedent(f'''
+        import json, sys
+        sys.path.insert(0, {str(render_dir)!r})
+        import bpy
+        from blender import anime, props
+        fig = {json.dumps(sk)}
+        out = {{}}
+        for sleeve in (None, 0.78, 0.58):
+            for ob in list(bpy.data.objects):
+                bpy.data.objects.remove(ob)
+            look = {{"age": 7, **({{"sleeve": sleeve}} if sleeve else {{}})}}
+            anime.figure(props.Kit({{}}), {{"name": "t", "look": look, "figure": fig, "face": {{}},
+                                           "colour": [0.25, 0.3, 0.5], "hair": [0.1, 0.08, 0.09]}}, 1)
+            dg = bpy.context.evaluated_depsgraph_get()
+            dims = lambda n: [x for x in bpy.data.objects[n].evaluated_get(dg).dimensions]
+            out[str(sleeve)] = {{"bare": sorted(o.name for o in bpy.data.objects if ".bare" in o.name),
+                                "hand": dims("t.handL"), "jacket": dims("t.jacket")}}
+        print("RESULT" + json.dumps(out))
+    '''))
+    run = subprocess.run([BPY, str(script)], capture_output=True, text=True, check=True)
+    got = json.loads(next(ln for ln in run.stdout.splitlines() if ln.startswith("RESULT"))[len("RESULT"):])
+    long, three, rolled = got["None"], got["0.78"], got["0.58"]
+    assert long["bare"] == [] and three["bare"] == rolled["bare"] == ["t.bareL", "t.bareR"]   # no sleeve: as before
+    assert long["jacket"][1] > three["jacket"][1] > rolled["jacket"][1]        # the shorter the sleeve, the less jacket
+    assert max(long["hand"]) >= 0.5 * sk["H"]                      # a hand over half a head long ...
+    assert min(long["hand"]) <= 0.25 * sk["H"]                     # ... and flat
 
 
 @pytest.mark.skipif(not BPY, reason="set MOCHI_BPY_PYTHON to a Python with the bpy module to run real Blender")
