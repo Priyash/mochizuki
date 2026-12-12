@@ -333,7 +333,8 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     assert lines[0] == cfg["style"] and lines[1] == "On the Noto coast of Japan."   # the look, where we are,
     assert lines[2] == cfg["light"]["1A"]                                               # the scene's light
     assert lines[3] == s.shot and lines[4] == "In the frame: the sea, the sky."   # her, the who line, says who
-    assert lines[5] == cfg["who"]["tsumugi_ch1"] and len(lines) == 6
+    assert lines[5] == "Acting: Tsumugi: a bright, open smile."                   # what her face does,
+    assert lines[6] == cfg["who"]["tsumugi_ch1"] and len(lines) == 7
     for word in ("farmhouse", "lantern", "terraces", "mortar", "mallet"):  # none of it is in this close-up
         assert word not in prompt
     wide = proj.shot("1-11")
@@ -1474,3 +1475,53 @@ def test_a_props_still_has_its_own_strength_and_a_characters_sheet_hers(tmp_path
     assert steps.still_strengths(proj, s, cfg, refs) == [0.8, 0.5]
     assert steps.still_strengths(proj, s, {**cfg, "ref_conditioning_scale": None}, refs) == [
         float(cfg["conditioning_scale"]), 0.5]                 # the sheets as the guide, the bowl its own
+
+
+def _seen_1_11(proj, bowl: float = 0.003):
+    folder = cgi_config.work_dir(proj, cgi_config.settings(proj), "1-11")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.3, "sayo": 0.1, "tsumugi": 0.05, "bowl": bowl,
+                                                       "facing": {"sayo": "front", "tsumugi": "back"}}))
+    return proj.shot("1-11")
+
+
+def test_the_prompt_says_how_the_faces_it_sees_act(tmp_path):
+    """The depth guide has a head's shape and turn, not its face: told nothing of the acting, every finish gave
+    a pleasant, generic smile, whatever the beat."""
+    pytest.importorskip("PIL")
+    proj = copy_project(tmp_path)
+    s = _seen_1_11(proj)
+    cfg = steps.finish_config(proj)
+    prompt = steps.finish_prompt(proj, s, cfg, steps.finish_refs(proj, s, cfg))
+    acting = next(ln for ln in prompt.splitlines() if ln.startswith("Acting:"))
+    assert acting.startswith("Acting: Sayo: tender and warm, looking at the bowl; then sorrow held in")
+    assert "a small smile, looking at Tsumugi" in acting and acting.endswith("Sayo speaks.")
+    assert "Tsumugi:" not in acting                       # seen from behind: her face is not the camera's
+    order = [i for i, ln in enumerate(prompt.splitlines()) if ln.startswith(("Acting:", "Tsumugi is seen", "Sayo, a"))]
+    assert len(order) == 3 and order == sorted(order)     # after who is turned away, before who each still shows
+    _seen_1_11(proj, bowl=0.0)
+    assert "looking at the bowl" not in steps.acting_line(proj, s, steps.guide_seen(proj, "1-11"), {"sayo"})
+
+
+def test_an_expression_panel_is_chosen_by_the_characters_acting(tmp_path):
+    """As an animator turns to the expression sheet the cut calls for: matched by the shot's one line alone,
+    none of Sayo's expressions reached 1-11, where she speaks of the bowl's breaking with sorrow held in, then
+    lifts her eyes to the child with a small smile. One still is painted into the whole clip, so the face she
+    holds longest comes first: her smile (3.4 s of 6) before her sorrow (1.4 s), which the prompt carries."""
+    pytest.importorskip("PIL")
+    proj = copy_project(tmp_path)
+    s = _seen_1_11(proj)
+    cfg = steps.finish_config(proj)
+    name = {tuple(v["box"]): v["name"] for v in cfg["crops"]["sayo"]}
+    words, timed = steps.acting_words(proj, s), steps.acting_times(proj, s)
+    assert "sorrow" in words["sayo"] and "wonder" not in words["sayo"]     # hers, not the child's
+    assert [round(t, 1) for _, t in timed["sayo"]] == [1.2, 1.4, 3.4]       # each beat, to the next or the end
+    assert steps.sheet_views(cfg["crops"]["sayo"], s.shot.lower(), "front") == [cfg["crops"]["sayo"][0]["box"]]
+    picked = steps.sheet_views(cfg["crops"]["sayo"], words["sayo"], "front", timed["sayo"])
+    assert [name[tuple(b)] for b in picked] == ["front", "gentle smile", "sad, eyes wet"]
+    by_sheet = steps.sheet_views(cfg["crops"]["sayo"], words["sayo"], "front")
+    assert [name[tuple(b)] for b in by_sheet] == ["front", "sad, eyes wet", "gentle smile"]   # untimed: as drawn
+    refs = steps.finish_refs(proj, s, {**cfg, "max_refs": 3})
+    smile = next(v["box"] for v in cfg["crops"]["sayo"] if v["name"] == "gentle smile")
+    assert refs[2] == steps.crop_ref(proj, proj.ref_path("sayo"), smile)  # her front, the bowl, her smile
+    assert len(steps.finish_refs(proj, s, cfg)) == 2                      # two stills still means two

@@ -43,12 +43,20 @@ def _emission(name: str, rgb) -> bpy.types.Material:
     return mat
 
 
+MOUTH_INDEX = 7         # a drawn mouth's pass index while the depth guide renders
+MOUTH_RECESS = 0.10     # and how much deeper it is drawn there: the hollow a mouth is at a close-up's distance
+
+
 def _depth_material(near: float, far: float) -> bpy.types.Material:
     """Emission by inverse view depth (near / z), stretched so the nearest surface is 1 (white) and
     `far` is DEPTH_FLOOR: the disparity maps the finish model learned from. A straight ramp from near to
     far flattened a close-up face into one grey; in disparity the face keeps its relief. The far end is
     a dark grey, not black: a distant sea or hillside faded into the black sky, and with no horizon in
-    its guide the finish painted whatever its prompt named there."""
+    its guide the finish painted whatever its prompt named there.
+
+    A drawn mouth (pass index MOUTH_INDEX) is drawn MOUTH_RECESS deeper than it is, as the hollow a mouth is:
+    a face in the depth guide was a smooth egg, and the finish never saw a word spoken. Now the mouth's shape
+    (open on a vowel, closed, a smile) shows in the guide, as the voices' lip sync and the beats move it."""
     mat = bpy.data.materials.new("guide.depth")
     mat.use_nodes = True
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
@@ -56,6 +64,21 @@ def _depth_material(near: float, far: float) -> bpy.types.Material:
     out = nodes.new("ShaderNodeOutputMaterial")
     emit = nodes.new("ShaderNodeEmission")
     cam = nodes.new("ShaderNodeCameraData")
+    info = nodes.new("ShaderNodeObjectInfo")
+    is_mouth = nodes.new("ShaderNodeMath")
+    is_mouth.operation = "COMPARE"
+    is_mouth.inputs[1].default_value = MOUTH_INDEX
+    is_mouth.inputs[2].default_value = 0.5
+    deeper = nodes.new("ShaderNodeMath")
+    deeper.operation = "MULTIPLY_ADD"                     # 1 + RECESS where the mouth is
+    deeper.inputs[1].default_value = MOUTH_RECESS
+    deeper.inputs[2].default_value = 1.0
+    z = nodes.new("ShaderNodeMath")
+    z.operation = "MULTIPLY"
+    links.new(info.outputs["Object Index"], is_mouth.inputs[0])
+    links.new(is_mouth.outputs["Value"], deeper.inputs[0])
+    links.new(cam.outputs["View Z Depth"], z.inputs[0])
+    links.new(deeper.outputs["Value"], z.inputs[1])
     inv = nodes.new("ShaderNodeMath")
     inv.operation = "DIVIDE"
     inv.inputs[0].default_value = near
@@ -65,7 +88,7 @@ def _depth_material(near: float, far: float) -> bpy.types.Material:
     rng.inputs["From Max"].default_value = 1.0
     rng.inputs["To Min"].default_value = DEPTH_FLOOR
     rng.inputs["To Max"].default_value = 1.0
-    links.new(cam.outputs["View Z Depth"], inv.inputs[1])
+    links.new(z.outputs["Value"], inv.inputs[1])
     links.new(inv.outputs["Value"], rng.inputs["Value"])
     links.new(rng.outputs["Result"], emit.inputs["Color"])
     links.new(emit.outputs["Emission"], out.inputs["Surface"])
@@ -276,6 +299,9 @@ def render_guides(plan: dict, say) -> None:
                 m.show_render = False
             bpy.context.view_layer.material_override = _depth_material(near, far)
             view.view_transform = "Raw"                     # a pixel's grey is the disparity itself
+            mouths = [(o, o.pass_index) for o in _meshes() if o.name.split(".")[1:2] == ["mouth"] and o.get("no_ink")]
+            for o, _ in mouths:
+                o.pass_index = MOUTH_INDEX
             try:
                 say("guide.start", f"depth {near:.2f}-{far:.2f} m", guide="depth",
                     near=round(near, 3), far=round(far, 3))
@@ -283,6 +309,8 @@ def render_guides(plan: dict, say) -> None:
             finally:
                 view.view_transform = "Standard"
                 bpy.context.view_layer.material_override = None
+                for o, was in mouths:
+                    o.pass_index = was
                 for m in inks:
                     m.show_render = True
         if "lines" in wanted:
