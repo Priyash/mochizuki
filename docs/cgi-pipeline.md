@@ -214,6 +214,37 @@ editing). A break that is meant is accepted in the shot's acting sheet, with the
 `"continuity": {"axis": "the shot sheet asks for her from behind, not turning"}`. The findings at each cut go in the
 review sheet; the command exits with 3 while any is not accepted.
 
+## What reaches a face
+
+The finish paints a face from three things, and on 12 Dec each was looked at:
+
+| Source | What it carried | What it lacked |
+| --- | --- | --- |
+| The depth guide | The head's outline and turn. | The face itself: no eyes, brows, nose or mouth. The 3D's lip sync and expressions never reached the finish. |
+| The model sheet | A turnaround (front, three-quarter, side) and an expression sheet (Sayo: gentle smile, determined, sad with wet eyes; Tsumugi: laughing, frightened, crying). | Expression panels were matched only by the shot's one-line description, so they almost never reached a finish. There are no back views. |
+| The prompt | Who each still shows, what is in frame, who is turned away. | The acting: nothing said what the face does, so every finish gave the same pleasant smile. |
+
+Animation studios keep a face's acting upstream: the storyboard notes it, the key animator draws it from the
+expression sheet, and the animation director corrects faces in nearly every cut. So:
+
+* **The acting reaches the prompt** (`steps.acting_line`). For each face the camera sees, the line gives each
+  beat's feeling as a face shows it, "held in" where the beat holds it in, whom or what she looks at when it is in
+  frame, and whether she speaks. For 1-11: *Sayo: tender and warm, looking at the bowl; then sorrow held in,
+  looking at the bowl; then tender and warm, a small smile, looking at Tsumugi. Sayo speaks.* A face seen from
+  behind gets none.
+* **The expression panels are matched by the acting** (`steps.acting_words`, `steps.acting_times`). Each
+  character's panels are matched against her own acting, beat by beat: the face each beat shows, its feeling
+  and action, and the delivery of her lines said in it, not the shot's one line alone. One still is painted
+  into the whole clip, so the panels come in order of how long the acting shows each face: in 1-11 Sayo's
+  gentle smile (3.4 s of 6) comes before her sad face (1.4 s), whose sorrow held in is the prompt's to carry.
+  A third still (`max_refs` 3) gives her the smile beside her front view and the bowl.
+* **The mouth shows in the depth guide.** A drawn mouth is drawn 10% deeper there, the hollow a mouth is at a
+  close-up's distance, so the shape the voices' lip sync and the beats give it (open on a vowel, closed, a smile)
+  is in the guide. The eyes are not, so the stand-in's anime eyes do not override the model sheet's.
+
+Still missing: back views on the sheets (the owner's), and lip sync as exact as a dub's (a lip-sync pass on the
+finished clip with the shot's voices would give it).
+
 ## Props in hands, and the layout check
 
 In a studio the layout artist stages what the storyboard's notes say (who holds what, where, how big) before

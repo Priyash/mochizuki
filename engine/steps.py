@@ -387,7 +387,7 @@ def _said(words: str, terms) -> bool:
     return any(re.search(rf"\b{re.escape(str(t).lower())}\b", words) for t in terms or [])
 
 
-def sheet_views(entry, words: str, facing: str | None = None) -> list:
+def sheet_views(entry, words: str, facing: str | None = None, timed: list | None = None) -> list:
     """The boxes a sheet is cut to for a shot (engines.ai_finish.crops): one box; or a list of views, each a
     box, used always, or {"box": [...], "match": [words]}, used when the shot's words say one of them (her
     sheet's "laughing with flour on her nose" close-up for "Tsumugi laughing, flour on her nose"). A view may
@@ -396,7 +396,10 @@ def sheet_views(entry, words: str, facing: str | None = None) -> list:
     view that matches the drawing; if none fits, the views that say no way. In the list's order; None (the
     whole sheet) when nothing is given or nothing applies. Seen from behind, no view at all ([]): given her
     face for a back, the model put the face on someone else (1-11, 7 Dec: the grandmother came out with the
-    girl's face, and the girl, from behind, as a pot of rice)."""
+    girl's face, and the girl, from behind, as a pot of rice). Given the character's acting through the shot
+    (timed: acting_times), the expression panels it matches come in order of how long it shows each face, the
+    face held longest first: one still is painted into the whole clip, so it should be the face the clip shows
+    most, and a brief beat is the prompt's to carry (acting_line). Ties keep the sheet's order."""
     if facing == "back":
         return []
     if not entry:
@@ -410,11 +413,17 @@ def sheet_views(entry, words: str, facing: str | None = None) -> list:
         if not isinstance(v, dict) or (v.get("match") and not _said(words, v["match"])):
             return False
         return not way or not v.get("facing") or (facing or "front") in v["facing"]
-    out = [v if _is_box(v) else v["box"] for v in entry if fits(v, True)]
+    chosen = [v for v in entry if fits(v, True)]
     if not any(isinstance(v, dict) and v.get("facing") and fits(v, True) for v in entry):
-        out = [v if _is_box(v) else v["box"] for v in entry if fits(v, True) and not (isinstance(v, dict)
-               and v.get("facing"))] or [v if _is_box(v) else v["box"] for v in entry if fits(v, False)]
-    return out or [None]
+        chosen = [v for v in entry if fits(v, True) and not (isinstance(v, dict) and v.get("facing"))] or \
+            [v for v in entry if fits(v, False)]
+    if timed:
+        def held(v) -> float:                 # how long the acting shows this panel's face; a view comes first
+            if not (isinstance(v, dict) and v.get("match")):
+                return float("inf")
+            return sum(t for w, t in timed if _said(w, v["match"]))
+        chosen = sorted(chosen, key=held, reverse=True)
+    return [v if _is_box(v) else v["box"] for v in chosen] or [None]
 
 
 def finish_subjects(p: Project, s: Shot) -> list[Path]:
@@ -426,6 +435,113 @@ def finish_subjects(p: Project, s: Shot) -> list[Path]:
     return [r for r in p.refs_for(named, limit=len(p.references())) if not r.stem.lower().startswith("style")]
 
 
+EXPRESSION = {                 # a beat's feeling, as the face shows it (the storyboard's acting notes)
+    "neutral": "calm",
+    "joy": "a bright, open smile",
+    "sorrow": "sorrow",
+    "tenderness": "tender and warm",
+    "wonder": "wide-eyed wonder",
+    "fear": "afraid, eyes wide",
+    "resolve": "quiet resolve",
+    "curiosity": "curious, eyes bright",
+    "surprise": "surprised",
+    "anger": "anger",
+    "bittersweet": "a bittersweet smile",
+}
+QUIET = re.compile(r"\b(quiet|quietly|low|murmur\w*|whisper\w*|soft\w*|almost to herself|under (?:her|his) breath)\b",
+                   re.I)
+
+
+def _acting(p: Project, s: Shot):
+    """The shot's acting sheet (beats) and its lines, or nothing when they cannot be read."""
+    from .audio import dialogue  # noqa: PLC0415
+    from .cgi.acting import direction as dirn  # noqa: PLC0415
+    try:
+        return dirn.direction_for(p, s.id), dialogue.lines_for(p, s.id)
+    except (KeyError, ValueError, OSError, StopIteration):
+        return None, []
+
+
+def _face(b) -> str:
+    """A beat's face: its feeling as the face shows it, held in where the beat holds it in, and the small smile
+    of a warm beat played fully."""
+    face = EXPRESSION.get(b.emotion, b.emotion)
+    if b.restraint >= 0.6:
+        return face + " held in"
+    if b.emotion in ("tenderness", "wonder") and b.intensity >= 0.6:
+        return face + ", a small smile"
+    return face
+
+
+def acting_times(p: Project, s: Shot) -> dict[str, list[tuple[str, float]]]:
+    """Each character's acting through the shot: for each of their beats, its words (the face it shows, its
+    feeling and action, and the feeling and delivery of their lines said in it) and how long it holds, to their
+    next beat or the shot's end. A character with lines and no beats: the lines' words, held for no time."""
+    d, lines = _acting(p, s)
+    if d is None:
+        return {}
+    out: dict[str, list[tuple[str, float]]] = {}
+    for who in d.characters:
+        own = [ln for ln in lines if ln.who == who]
+        beats = sorted((b for b in d.beats if b.who in ("", who)), key=lambda b: b.t)
+        timed = [(f"{ln.emotion} {ln.delivery}".lower(), 0.0) for ln in own] if not beats else []
+        for i, b in enumerate(beats):
+            end = beats[i + 1].t if i + 1 < len(beats) else max(float(s.seconds), b.t)
+            said = [f"{ln.emotion} {ln.delivery}" for ln in own if (i == 0 or ln.at >= b.t) and
+                    (ln.at < end or i + 1 == len(beats))]
+            timed.append((" ".join([_face(b), b.emotion, b.action, *said]).lower(), end - b.t))
+        out[who] = timed
+    return out
+
+
+def acting_words(p: Project, s: Shot) -> dict[str, str]:
+    """Each character's words for this shot: the shot's own, and the words of their acting through it
+    (acting_times). A sheet's expression panels (sheet_views: "sad, eyes wet", "gentle smile") are matched by
+    these, as an animator turns to the expression sheet the cut's acting calls for: matched by the shot's one
+    line alone ("Two-shot: Sayo hands her the bowl"), none of Sayo's expressions reached 1-11, where she speaks
+    of the bowl's breaking with sorrow held in, then lifts her eyes to the child with a small smile."""
+    base = s.shot.lower()
+    return {who: f"{base} {' '.join(w for w, _ in timed)}" for who, timed in acting_times(p, s).items()}
+
+
+def acting_line(p: Project, s: Shot, seen: dict, shown: set[str]) -> str:
+    """The acting, for the faces the camera sees (not those seen from behind): each beat's feeling as the face
+    shows it, held in where the sheet holds it in, and whom or what they look at when it is in the frame, and
+    who speaks. The depth guide has a head's shape and turn, not its face, and the prompt said nothing of the
+    acting: every finish gave a pleasant, generic smile, whatever the beat (1-11's sorrow held in, then the
+    warmth as Sayo lifts her eyes to the child)."""
+    d, lines = _acting(p, s)
+    if d is None:
+        return ""
+    f = seen.get("facing")
+    facing: dict = f if isinstance(f, dict) else {}
+    out = []
+    for who in d.characters:
+        if facing.get(who) == "back" or (shown and who not in shown and who not in seen):
+            continue
+        parts: list[str] = []
+        for b in sorted((b for b in d.beats if b.who in ("", who)), key=lambda b: b.t):
+            face = _face(b)
+            look = b.gaze.lower()
+            if look in d.characters and look != who:
+                face += f", looking at {look.title()}"
+            elif look in d.props and isinstance(seen.get(look), (int, float)) and seen[look] > 0:
+                face += f", looking at the {look}"
+            elif look in ("down", "up", "away"):
+                face += f", looking {look}"
+            if not parts or parts[-1] != face:
+                parts.append(face)
+        said = [ln for ln in lines if ln.who == who and ln.on_screen and not ln.nonverbal]
+        if not parts and not said:
+            continue
+        line = f"{who.title()}: {'; then '.join(parts)}." if parts else ""
+        if said:
+            quiet = all(ln.restraint >= 0.5 or QUIET.search(ln.delivery) for ln in said)
+            line += f" {who.title()} speaks{' quietly' if quiet else ''}."
+        out.append(line.strip())
+    return f"Acting: {' '.join(out)}" if out else ""
+
+
 def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
     """The stills a shot's finish is painted from: its subjects (finish_subjects), at most max_refs. A
     character the render shows must be painted from her sheet. A character sheet is cut to its views for this
@@ -435,11 +551,13 @@ def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
     people. Someone seen from behind gets no still: the who line says how she looks."""
     crops = cfg.get("crops") or {}
     words = s.shot.lower()
+    acted, timed = acting_words(p, s), acting_times(p, s)     # each character's expression panels, by her acting
     way = guide_seen(p, s.id).get("facing")
     facing: dict = way if isinstance(way, dict) else {}
     views = []
     for r in finish_subjects(p, s):
-        boxes = sheet_views(crops.get(r.stem), words, facing.get(r.stem.split("_")[0].lower()))
+        who = r.stem.split("_")[0].lower()
+        boxes = sheet_views(crops.get(r.stem), acted.get(who, words), facing.get(who), timed.get(who))
         if boxes:
             views.append([crop_ref(p, r, b) if b else r for b in boxes])
     out = [v[k] for k in range(max((len(v) for v in views), default=0)) for v in views if k < len(v)]
@@ -478,7 +596,8 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:
     """The finish's prompt: its own look (engines.ai_finish.style, in place of style.txt, which describes the
     3D render's toon look), where the scene is (engines.ai_finish.place: the film's own geography, so what the
     finish paints is of that place), the scene's light (engines.ai_finish.light), the shot, what the camera actually
-    sees (guide_seen) and who each of its stills shows (engines.ai_finish.who). Only what the 3D render
+    sees (guide_seen), the acting of the faces it sees (acting_line) and who each of its stills shows
+    (engines.ai_finish.who). Only what the 3D render
     shows is named: given the whole scene's words ("a farmhouse above rice terraces, paper lanterns lit"),
     the model painted a house and a lantern into a close-up whose camera sees only the sea and the sky.
     Who is turned away (guide_seen's facing) is said too: told nothing, the finish turned a girl seen from
@@ -501,7 +620,9 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:
     turned: dict[str, str] = facing if isinstance(facing, dict) else {}
     ways = {"back": "is seen from behind", "side": "is seen in profile"}
     turns = " ".join(f"{n.title()} {ways[w]}." for n in sorted(shown) if (w := turned.get(n, "")) in ways)
-    return "\n".join(x for x in ((cfg.get("style") or "").strip(), place, light, shot, frame, turns, people) if x)
+    acting = acting_line(p, s, seen, shown)
+    return "\n".join(x for x in ((cfg.get("style") or "").strip(), place, light, shot, frame, turns, acting, people)
+                     if x)
 
 
 def _finish_key(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH, control: str | None = None) -> str:
