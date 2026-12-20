@@ -19,9 +19,9 @@
  },
  "kaggle_check": {
   "ok": true,
-  "output": "resource,used,remaining,total,refreshAt\nGPU,0.24h,29.76h,30.00h,2026-12-26T00:00:00+00:00\nTPU,0.00h,20.00h,20.00h,2026-12-26T00:00:00+00:00",
+  "output": "resource,used,remaining,total,refreshAt\nGPU,1.24h,28.76h,30.00h,2026-12-26T00:00:00+00:00\nTPU,0.00h,20.00h,20.00h,2026-12-26T00:00:00+00:00",
   "datasets list --mine": "0: ref                         title                   size  lastUpdated                 downloadCount  voteCount  usabilityRating  \n--------------------------  ----------------  ----------  --------------------------  -------------  ---------  ---------------  \npriyash11/mochizuki-inputs  mochizuki-inputs       14291  2026-11-26 10:54:59.487000              0          0  0.125",
-  "kernels list --mine": "0: ------------------  ---------------------------------  ---------  --------------------------  ----------  \npriyash11/medha-struct-canary-qwen3-32b-awq  medha-struct-canary-qwen3-32b-awq  Priyash11  2026-12-19 19:23:30.260000           0  \npriyash11/mochizuki-finish-test              mochizuki-finish-test              Priyash11  2026-12-07 20:00:01.820000           0  \npriyash11/mochizuki-worker                   mochizuki-worker                   Priyash11  2026-11-27 20:21:39.747000           0",
+  "kernels list --mine": "0: -----------------------------  ---------  --------------------------  ----------  \npriyash11/medha-struct-6-4bs-next-qwen3-32b-awq  medha-struct-6.4bs-next-qwen3-32b-awq  Priyash11  2026-12-20 07:26:47.110000           0  \npriyash11/mochizuki-finish-test                  mochizuki-finish-test                  Priyash11  2026-12-07 20:00:01.820000           0  \npriyash11/mochizuki-worker                       mochizuki-worker                       Priyash11  2026-11-27 20:21:39.747000           0",
   "config view": "0: Configuration values from /home/runner/.config/kaggle\n- username: priyash11\n- auth_method: ACCESS_TOKEN\n- path: None\n- proxy: None\n- competition: None"
  },
  "uploaded": 0,
