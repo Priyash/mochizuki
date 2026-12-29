@@ -173,3 +173,23 @@ def test_a_reel_paints_several_shots_in_one_session_and_reports_each_as_its_own_
     assert mine["shot"] == "1-05" and mine["units_used"] == 2.0 and mine["reel"] == t["test_id"]
     again = ft.load(proj, rel, t["test_id"], tmp_path / "later")               # a race's next job finds it whole
     assert list(ft.parts(again["jobs"])) == [a, b] and again["shot"] == "1-05,1-16"
+
+
+def test_a_reels_shots_are_judged_by_the_pace_of_the_ones_before_not_by_a_t4s_estimate(tmp_path, monkeypatch):
+    from test_ai_finish import _worker
+    w = _worker()
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(w.time, "time", lambda: clock["t"])
+
+    class Fast:
+        def run(self, job, inputs, out):
+            clock["t"] += 100 * job["seconds"]                                 # an A100: a ninth of the estimate
+            out.write_bytes(b"x")
+            return {}
+    monkeypatch.setattr(w, "build_engine", lambda *a: Fast())
+    jobs = [{"key": f"j{i}", "kind": "finish", "engine": "ai_finish_720", "media": "video", "seconds": sec,
+             "est_seconds": 900 * sec} for i, sec in enumerate((6, 6, 6, 7, 3))]
+    (tmp_path / "manifest.json").write_text(json.dumps({"batch_id": "b", "deadline_seconds": 2300, "slow_factor": 100,
+                                                        "engines": {}, "jobs": jobs}))
+    r = w.run(tmp_path / "manifest.json", tmp_path, tmp_path / "out", "gpu", "b")
+    assert [k for k, v in r["jobs"].items() if v["ok"]] == ["j0", "j1", "j2", "j4"]   # the 7 s one would not fit

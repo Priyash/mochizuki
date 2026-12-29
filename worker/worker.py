@@ -1452,9 +1452,13 @@ def run(manifest: Path, inputs: Path, out: Path, engine_set: str, expect_batch: 
         broken = 0                                         # machine failures in a row (blank, NaN, CUDA)
         last_err = ""
         factor = float(m.get("slow_factor", 3))
+        pace = None                                        # a finish's own pace here: time taken / time estimated
         for n, job in enumerate(jobs):
             est = float(job.get("est_seconds", 0))
-            if time.time() + est > deadline:
+            # A finish's estimate is a T4's, ten times an A100's: a reel's first is always tried, and what is left
+            # is judged by how long the ones before took here (its 6 s shots were all skipped by the estimate).
+            need = est if job["kind"] != "finish" else est * pace * 1.1 if pace is not None else 0.0
+            if time.time() + need > deadline:
                 continue                                   # left for the next session
             if broken >= 2:
                 log(f"stopping {name}: 2 jobs in a row failed the same machine way ({last_err[:120]}); "
@@ -1482,6 +1486,8 @@ def run(manifest: Path, inputs: Path, out: Path, engine_set: str, expect_batch: 
                 log(f"{job['key']} ok in {took:.0f} s (estimate {est:.0f} s) [{n + 1}/{len(jobs)}]", event="job.ok",
                     key=job["key"], seconds=round(took), estimate=round(est), step=f"{n + 1}/{len(jobs)}")
                 broken = 0
+                if est > 0:
+                    pace = max(pace or 0.0, took / est)
                 if est > 0 and took > factor * est:
                     slow += 1
             except Paused as e:                            # a resumable job: the next session carries it on
