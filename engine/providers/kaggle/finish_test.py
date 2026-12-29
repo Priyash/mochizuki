@@ -23,6 +23,7 @@ the summary reports them.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -72,8 +73,13 @@ print("worker exit code", code)
 
 
 def notebook_ref(p: Project) -> str:
-    """The test's own notebook, apart from the film's worker: <user>/<film>-finish-test."""
-    return f"{settings(p)['username']}/{p.name}-finish-test"
+    """The test's own notebook, apart from the film's worker: <user>/<film>-finish-test. Kaggle runs two GPU sessions
+    at once, but a notebook's output is its latest run's: a second test beside a first has a notebook of its own,
+    named by the environment's FINISH_NOTEBOOK (finish-reel's `session`: "b" gives <film>-finish-test-b)."""
+    own = os.environ.get("FINISH_NOTEBOOK", "").strip().lower()
+    if own and not re.fullmatch(r"[a-z0-9]{1,12}", own):
+        raise ValueError(f"FINISH_NOTEBOOK {own!r}: letters and digits only")
+    return f"{settings(p)['username']}/{p.name}-finish-test" + (f"-{own}" if own else "")
 
 
 def render_clip(p: Project, shot_id: str) -> Path | None:
