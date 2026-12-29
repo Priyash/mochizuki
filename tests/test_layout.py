@@ -113,7 +113,8 @@ def test_the_layout_check_finds_what_the_words_ask_and_the_3d_does_not_stage(pro
     acting = proj.style_bible / "acting.json"
     data = json.loads(acting.read_text(encoding="utf-8"))
     assert lc.check(proj, shots=["1-11", "1-12"]) == []                 # staged: read from the beats, and 1-12's
-    data["shots"]["1-12"].pop("actions")                                # her hands empty again in 1-12
+    trace = {"prop": "bowl", "do": "trace", "who": "tsumugi", "at": 0.4, "until": 3.2}
+    data["shots"]["1-12"]["actions"] = [trace]                          # no one holds it now in 1-12
     data["shots"]["1-11"]["layout"] = {}
     acting.write_text(json.dumps(data), encoding="utf-8")
     scenes = {"scenes": {"1A": {"shots": ["1-11", "1-12"]}}}

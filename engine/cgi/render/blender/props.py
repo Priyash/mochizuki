@@ -114,7 +114,19 @@ def rice(kit: Kit, **_):
     return sphere("rice", 0.16, [kit.mat("rice")], scale=(1, 1, 0.42))
 
 
-def bowl(kit: Kit, seams: int = 1, cracks: int = 0, seed: int = 7, **_):
+def mochi(kit: Kit, radius: float = 0.05, **_):
+    """A ball of mochi in the making: soft, a little flat, not quite round. Its origin is its middle."""
+    bm = bmesh.new()
+    bmesh.ops.create_icosphere(bm, subdivisions=4, radius=radius)
+    for v in bm.verts:
+        x, y, z = v.co / radius
+        v.co *= 1.0 + 0.05 * math.sin(2.3 * x + 1.1) * math.cos(1.9 * y) + 0.03 * math.sin(3.1 * z + x)
+        v.co.z *= 0.86
+    return _obj("mochi", bm, [kit.mat("rice")])
+
+
+def bowl(kit: Kit, seams: int = 1, cracks: int = 0, seed: int = 7, rice: float = 0.0, **_):
+    """The bowl: `seams` gold seams, `cracks` cracks not mended yet, and `rice`, how full of rice it is (0-1)."""
     out_prof = [(0.0, 0.0), (0.035, 0.0), (0.05, 0.005), (0.068, 0.025), (0.077, 0.05), (0.078, 0.058)]
     in_prof = [(0.072, 0.058), (0.068, 0.046), (0.05, 0.023), (0.0, 0.016)]
     ob = lathe("bowl", out_prof + in_prof, [kit.mat("glaze")], steps=64)
@@ -151,6 +163,17 @@ def bowl(kit: Kit, seams: int = 1, cracks: int = 0, seed: int = 7, **_):
         seam(f"bowl.seam{i + 1}", -math.pi / 2 + i * 2.3, "gold", 1.6)       # gold catches light: it glows a little
     for i in range(cracks):
         seam(f"bowl.crack{i + 1}", -math.pi / 2 + (seams + i) * 2.3, "ash", 0.0)
+    if rice > 0:                                           # a mound of cooked rice: grains break its outline
+        level = 0.022 + 0.026 * min(1.0, rice)
+        width = 0.05 + 0.02 * min(1.0, rice)
+        heap = bmesh.new()
+        bmesh.ops.create_icosphere(heap, subdivisions=4, radius=1.0)
+        for v in heap.verts:
+            bump = 1.0 + rng.uniform(-0.035, 0.035)
+            v.co = Vector((v.co.x * width * bump, v.co.y * width * bump, v.co.z * 0.024 * bump))
+        mound = _obj("bowl.rice", heap, [kit.mat("rice")])
+        mound.location.z = level
+        mound.parent = ob
     return ob
 
 
@@ -390,9 +413,9 @@ def farmhouse(kit: Kit, size=(9.0, 6.0, 3.2), lit: int = 1, seed: int = 1, **_):
     return body
 
 
-def pine(kit: Kit, height: float = 7.0, lean: float = 14.0, pads: int = 5, seed: int = 1, **_):
-    """A Japanese black pine of the coast: a trunk that leans and bends away from the sea wind, and flat clouds
-    of needles at the ends of its branches."""
+def pine(kit: Kit, height: float = 7.0, lean: float = 14.0, pads: int = 7, seed: int = 1, **_):
+    """A Japanese black pine of the coast: a trunk that leans and bends away from the sea wind, and spiky clouds
+    of needles, made of small tufts, at the ends of its branches."""
     rng = random.Random(seed)
     side = rng.choice((-1.0, 1.0))
     pts = [Vector((0, 0, 0))]
@@ -408,14 +431,23 @@ def pine(kit: Kit, height: float = 7.0, lean: float = 14.0, pads: int = 5, seed:
                                                      rng.uniform(-0.1, 0.25) * height * 0.3)))
         _between(bm, pts[min(4, max(2, rng.randint(2, 4)))], tips[-1], 0.012 * height, 0.006 * height, segments=6)
     trunk = _obj("pines", bm, [kit.mat("bark")])
-    for k, at in enumerate(tips):                    # each branch ends in a cloud of needles: a few flat lumps
-        r = height * rng.uniform(0.08, 0.12)
-        for j in range(3):
-            pad = sphere(f"pines.pad{k}{j}", r * rng.uniform(0.65, 1.0), [kit.mat("pine")], scale=(1.6, 1.3, 0.55),
-                         segments=12)
-            pad.location = at + Vector((rng.uniform(-1, 1) * r * 0.9, rng.uniform(-0.5, 0.5) * r,
-                                        rng.uniform(-0.15, 0.35) * r))
-            pad.parent = trunk
+    needles = bmesh.new()                            # each branch ends in a cloud of needles: many small tufts,
+    for at in tips:                                  # their spikes upwards. Three smooth discs on a bare branch
+        r = height * rng.uniform(0.09, 0.13)         # were straw umbrellas to the finish (1-11, 12 Dec)
+        for _ in range(18):
+            a, d = rng.uniform(0, math.tau), math.sqrt(rng.random())
+            c = at + Vector((math.cos(a) * d * r * 1.7, math.sin(a) * d * r * 1.25,
+                             (1 - d * d) * r * 0.55 + rng.uniform(-0.12, 0.12) * r))
+            size = r * rng.uniform(0.3, 0.46)
+            for _ in range(6):
+                b, up = rng.uniform(0, math.tau), rng.uniform(0.15, 1.0)
+                out = Vector((math.cos(b) * (1 - 0.6 * up), math.sin(b) * (1 - 0.6 * up), up)).normalized()
+                bmesh.ops.create_cone(needles, cap_ends=True, cap_tris=True, segments=4, radius1=size * 0.3,
+                                      radius2=0.0, depth=size * 1.5, matrix=Matrix.Translation(c + out * size * 0.6)
+                                      @ Vector((0, 0, 1)).rotation_difference(out).to_matrix().to_4x4())
+    crown = _obj("pines.needles", needles, [kit.mat("pine")], smooth=False)
+    crown.parent = trunk
+    crown["no_ink"] = True                            # an ink line round every needle would be one dark smear
     return trunk
 
 
@@ -462,7 +494,7 @@ def islet(kit: Kit, size: float = 6.0, seed: int = 4, **_):
     return rock
 
 
-BUILDERS = {"mortar": mortar, "mallet": mallet, "rice": rice, "bowl": bowl, "lantern": lantern,
+BUILDERS = {"mortar": mortar, "mallet": mallet, "rice": rice, "mochi": mochi, "bowl": bowl, "lantern": lantern,
             "cushion": cushion, "tray": tray, "dumplings": dumplings, "pampas": pampas,
             "floor": floor, "sea": sea, "moon": moon, "eaves": eaves, "hearth": hearth, "shoji": shoji,
             "terraces": terraces, "hasa": hasa, "farmhouse": farmhouse, "pine": pine, "ridge": ridge,

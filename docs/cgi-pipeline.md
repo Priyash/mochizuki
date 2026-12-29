@@ -242,6 +242,16 @@ expression sheet, and the animation director corrects faces in nearly every cut.
   frame, and whether she speaks. For 1-11: *Sayo: tender and warm, looking at the bowl; then sorrow held in,
   looking at the bowl; then tender and warm, a small smile, looking at Tsumugi. Sayo speaks.* A face seen from
   behind gets none.
+* **Hands that work.** `staging/hands.py` gives every hand a palm, four fingers and a thumb, and a shape (relaxed, cup,
+  flat, grip, point), and plans where each is. The acting sheet's actions, beside `hold` and `give`: a `strike` with a
+  `who` (her hands swing the mallet), `turn` (the rice folded in the mortar between strikes), `shape` (mochi rolled
+  between the palms) and `trace` (a fingertip along the bowl's seam, the seam turned to the camera). The layout check
+  stops a finish whose words have hands at work that no action does (`work`), or whose framed hands the camera does not
+  see (`framed`).
+* **The camera's own numbers.** A sheet's camera may give `frame` (metres the frame's height holds), `azimuth`,
+  `elevation`, and for a view of the place `height` and `side`, where a word is not enough.
+* **Each clip its own acting.** A finish longer than 81 frames is painted in clips; each is told only the beats it plays
+  (`steps.clip_prompts`).
 * **A back's hands reach the prompt** (`steps.hands_line`). A back has no face to act with and the sheets have no
   back view, so what the hands do is said from the same holds and gives the 3D poses the arms by, for a person the
   guide shows turned away and a prop it shows: *Tsumugi is seen from behind. Tsumugi's two bare hands take the bowl

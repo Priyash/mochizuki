@@ -123,6 +123,7 @@ def seen(scene, first: int, last: int) -> dict[str, float]:
     nothing). Largest first, to three places."""
     cam = scene.camera
     count: dict[str, int] = {}
+    hands: dict[str, int] = {}                        # whose hands it sees, by the parts named <who>.hand<side>
     rays = 0
     for f in sorted({first, (first + last) // 2, last})[:DEPTH_SAMPLES]:
         scene.frame_set(f)
@@ -138,11 +139,15 @@ def seen(scene, first: int, last: int) -> dict[str, float]:
                 hit, _, _, _, ob, _ = scene.ray_cast(dg, origin, ray)
                 name = ob.name.split(".")[0] if hit and ob is not None else "sky"
                 count[name] = count.get(name, 0) + 1
+                if hit and ob is not None and ob.name.split(".")[1:2] in (["handL"], ["handR"]):
+                    hands[name] = hands.get(name, 0) + 1
                 rays += 1
     out: dict = {k: round(n / rays, 3) for k, n in sorted(count.items(), key=lambda kv: -kv[1])} if rays else {}
     turned = facing(scene, sorted({first, (first + last) // 2, last}), [k for k in out if k != "sky"])
     if turned:
         out["facing"] = turned
+    if hands:
+        out["hands"] = {k: round(n / rays, 4) for k, n in hands.items()}
     return out
 
 

@@ -236,6 +236,9 @@ computes in fp32, its weights kept in bf16 on a machine under 20 GB. It never as
 `colab.cpu.max_units` (10), after `max_days`, or after two sessions in a row that moved no step on. Cancelling its
 run stops it (`--stop-race --backend cpu` does the same); `--backend cpu --resume TEST_ID` carries it on.
 
+Several shots in one GPU session (a reel: the model is loaded and a GPU asked for once) are the `finish-reel`
+workflow's, or `finish-test 1-04,1-09,1-03`: each shot comes back as a test of its own.
+
 Its summary gives the GPU seconds per second of film, which prices the whole film. A finish for the film
 itself goes through the ledger: `python -m engine batch --chapter 1 --stage ai_finish --shot 1-05`, then
 `submit` and `collect`; it lands in `films/mochizuki/media/finished/1-05/`.

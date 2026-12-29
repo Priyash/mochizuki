@@ -1,0 +1,294 @@
+# Several shots' AI finishes from one GPU session (a reel: engine/providers/kaggle/finish_test.py build):
+#   voices  every line of the shots, on the CPU (the 3D workflow's cache)
+#   render  each shot and its guide passes on a runner of its own, all at once, then the layout check: a shot whose
+#           3D does not stage what its words ask stops the reel before a unit is spent
+#   finish  the shots painted one after another in one session, so a GPU is asked for and the model loaded once:
+#           kaggle (free) or both (Kaggle and Colab raced; colab_only: Colab alone): Colab spends the owner's
+#           units, so only with the owner's yes. A race that gets no GPU is carried on by finish-test (resume).
+# Each shot comes back on the release finish-tests as a test of its own (ft-<shot>-<time>), checked against its 3D by
+# finish-check; with `sequence`, the shots are then cut together. Never touches the ledger or the state branch.
+name: finish-reel
+on:
+  workflow_dispatch:
+    inputs:
+      shots:
+        description: "The shots, comma-separated, in the order they are painted (1-04,1-09,1-03)"
+        required: true
+      backend:
+        description: "kaggle (free), or both: Kaggle and Colab raced (the owner's units, only with the owner's yes)"
+        type: choice
+        options: [kaggle, both]
+        default: kaggle
+      colab_only:
+        description: "both: Colab alone"
+        type: boolean
+        default: false
+      engine:
+        description: "The finish engine"
+        default: "ai_finish_720"
+      size:
+        description: "Render size of the shots and their guides"
+        default: "1280x720"
+      minutes:
+        description: "Kaggle: the session's time limit, minutes"
+        default: "600"
+      colab_minutes:
+        description: "both: the Colab session's time limit, minutes (this caps the units it can use)"
+        default: "75"
+      every:
+        description: "both: minutes between rounds of GPU requests"
+        default: "10"
+      race_hours:
+        description: "both: give up after this many hours without a GPU"
+        default: "6"
+      tweaks:
+        description: "This reel only, its engine's settings changed: KEY=VALUE; KEY=VALUE (as finish-test)"
+        default: ""
+      sequence:
+        description: "Then cut these shots into a sequence (1-01..1-17)"
+        default: ""
+permissions:
+  contents: write                 # the release finish-tests
+  actions: write                  # the check, the sequence, a race's next job
+env:
+  FILM: ${{ vars.FILM }}
+  SHOTS: ${{ inputs.shots }}
+  SIZE: ${{ inputs.size }}
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  voices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      shots: ${{ steps.list.outputs.shots }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The shots, one render each
+        id: list
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re
+          ids = [x.strip() for x in os.environ["SHOTS"].split(",") if x.strip()]
+          bad = [x for x in ids if not re.fullmatch(r"\d+-\d+", x)]
+          if bad or not ids or len(set(ids)) != len(ids):
+              raise SystemExit(f"shots: give each once, as 1-04,1-09 (not {bad or ids})")
+          print("shots=" + json.dumps(ids))
+          PY
+          echo "CGI=$(python -m engine where cgi)" >> "$GITHUB_ENV"
+      - name: Tools and Kokoro (CPU)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg espeak-ng
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q -r engine/audio/tts/requirements.txt
+      - name: The Japanese dictionary (cached)
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.pythonLocation }}/lib/python3.12/site-packages/unidic/dicdir
+          key: unidic-dicdir-v1
+      - run: |
+          python -c "import os, sys, unidic; sys.exit(0 if os.path.exists(os.path.join(unidic.DICDIR, 'mecabrc')) else 1)" \
+            || python -m unidic download
+      - name: Voiced lines and the Kokoro model (cached)
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/huggingface
+            ${{ env.CGI }}/voices
+          key: cgi-voices-${{ hashFiles('films/*/style_bible/dialogue.json', 'engine/audio/voice.py', 'engine/audio/tts/*') }}
+          restore-keys: cgi-voices-
+      - name: Voice the shots
+        run: for s in ${SHOTS//,/ }; do python -m engine cgi voices "$s"; done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: reel-voices
+          path: |
+            ${{ env.CGI }}/*/dialogue.json
+            ${{ env.CGI }}/*/audio-*.wav
+          if-no-files-found: ignore
+          retention-days: 3
+
+  render:
+    needs: voices
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        shot: ${{ fromJSON(needs.voices.outputs.shots) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: engine/cgi/render/blender/requirements.txt
+      - run: echo "CGI=$(python -m engine where cgi)" >> "$GITHUB_ENV"
+      - name: This shot's render from an earlier reel (the same sheets, sets and code)
+        id: kept
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ env.CGI }}/${{ matrix.shot }}/${{ matrix.shot }}.mp4
+            ${{ env.CGI }}/${{ matrix.shot }}/${{ matrix.shot }}.depth.mp4
+            ${{ env.CGI }}/${{ matrix.shot }}/${{ matrix.shot }}.people.mp4
+            ${{ env.CGI }}/${{ matrix.shot }}/${{ matrix.shot }}.seen.json
+          key: reel-render-${{ matrix.shot }}-${{ env.SIZE }}-${{ hashFiles('films/*/style_bible/*.json', 'films/*/shots.csv', 'films/*/config.json', 'engine/cgi/**', 'engine/audio/**', '!**/__pycache__/**') }}
+      - uses: actions/download-artifact@v8
+        if: steps.kept.outputs.cache-hit != 'true'
+        continue-on-error: true                       # no line in any of the shots: no voices
+        with:
+          name: reel-voices
+          path: ${{ env.CGI }}
+      - name: Blender (bpy), software OpenGL, and the render
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ffmpeg libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0 libgbm1 \
+            libxkbcommon0 libsm6 libxi6 libxxf86vm1 libxfixes3 libxrender1
+          pip install -q -r engine/cgi/render/blender/requirements.txt pillow
+          export BLENDER="$(which python)"
+          python -m engine cgi render "${{ matrix.shot }}" --size "$SIZE" --guides depth --colour-scale 0.5
+      - name: The layout check (no unit is spent on a shot whose 3D does not stage what its words ask)
+        run: python -m engine cgi layout --shot "${{ matrix.shot }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: reel-render-${{ matrix.shot }}
+          path: |
+            ${{ env.CGI }}/${{ matrix.shot }}/${{ matrix.shot }}.mp4
+            ${{ env.CGI }}/${{ matrix.shot }}/${{ matrix.shot }}.depth.mp4
+            ${{ env.CGI }}/${{ matrix.shot }}/${{ matrix.shot }}.people.mp4
+            ${{ env.CGI }}/${{ matrix.shot }}/${{ matrix.shot }}.seen.json
+          if-no-files-found: error
+          retention-days: 3
+
+  finish:
+    needs: [voices, render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    concurrency:                                      # one Colab run at a time, as finish-test's
+      group: ${{ inputs.backend == 'both' && 'colab-runner' || 'finish-test-kaggle' }}
+      cancel-in-progress: false
+    steps:
+      - run: echo "RACE_JOB_DEADLINE=$(( $(date +%s) + 330 * 60 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: echo "CGI=$(python -m engine where cgi)" >> "$GITHUB_ENV"
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          pip install -q pillow numpy "kaggle>=1.7" six
+      - name: The renders (each shot's files in its own folder)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for s in ${SHOTS//,/ }; do
+            mkdir -p "$CGI/$s"
+            gh run download "${{ github.run_id }}" -n "reel-render-$s" -D "$CGI/$s"
+          done
+          ls -la "$CGI"/*/
+      - name: Colab CLI and sign-in
+        if: inputs.backend == 'both'
+        env:
+          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
+        run: |
+          if [ -z "$COLAB_ADC_JSON" ]; then echo "Colab is not set up (secret COLAB_ADC_JSON); see docs/colab.md"; exit 1; fi
+          pip install -q google-colab-cli
+          mkdir -p "$HOME/.config/gcloud"
+          printf '%s' "$COLAB_ADC_JSON" > "$HOME/.config/gcloud/application_default_credentials.json"
+          chmod 600 "$HOME/.config/gcloud/application_default_credentials.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$HOME/.config/gcloud/application_default_credentials.json" >> "$GITHUB_ENV"
+      - name: Paint the reel on ${{ inputs.backend }}
+        id: finish
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          COLAB_AUTH: adc
+          COLAB_CLI_REQUEST_TIMEOUT: "600"
+          COLAB_CLI_ASSIGN_RETRIES: "1"
+          TWEAKS: ${{ inputs.tweaks }}
+        run: |
+          args=()
+          IFS=';' read -ra parts <<< "$TWEAKS"
+          for t in "${parts[@]}"; do
+            t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
+            if [ -n "$t" ]; then args+=(--tweak "$t"); fi
+          done
+          if [ "${{ inputs.backend }}" = "both" ]; then
+            args+=(--every "${{ inputs.every }}" --race-hours "${{ inputs.race_hours }}"
+                   --colab-minutes "${{ inputs.colab_minutes }}")
+            if [ "${{ inputs.colab_only }}" = "true" ]; then args+=(--kaggle-role off); fi
+          fi
+          set +e
+          python -m engine finish-test "$SHOTS" --engine "${{ inputs.engine }}" --controls depth \
+            --backend "${{ inputs.backend }}" --minutes "${{ inputs.minutes }}" --work finish-work "${args[@]}" \
+            | tee finish-reel.txt
+          code=${PIPESTATUS[0]}
+          set -e
+          if [ "$code" = "4" ]; then                   # no GPU yet: finish-test's next job carries the race on
+            echo "continue=$(cat finish-work/race-continue.txt)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          exit "$code"
+      - name: Stop any Colab GPU VM left running
+        if: always() && inputs.backend == 'both'
+        env:
+          COLAB_AUTH: adc
+        run: python -m engine colab-sweep
+      - name: A cancelled race stays stopped
+        if: cancelled() && inputs.backend == 'both'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -m engine finish-test --stop-race --backend both --work finish-work
+      - name: Forget the Colab sign-in
+        if: always()
+        run: rm -f "$HOME/.config/gcloud/application_default_credentials.json"
+      - name: The race carries on in a new job
+        if: success() && steps.finish.outputs.continue != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/finish-test.yml/dispatches" -f ref=main \
+            -f "inputs[backend]=both" -f "inputs[resume]=${{ steps.finish.outputs.continue }}" \
+            -f "inputs[shot]=${SHOTS%%,*}" -f "inputs[size]=$SIZE" -f "inputs[controls]=depth" \
+            -f "inputs[engine]=${{ inputs.engine }}" -f "inputs[colab_only]=${{ inputs.colab_only }}" \
+            -f "inputs[sequence]=${{ inputs.sequence }}"
+      - name: Check each finish against its 3D, and cut the sequence
+        # Also after a session that made only some of the shots: those are looked at, and the sequence keeps the 3D
+        # render for the rest.
+        if: always() && steps.finish.outputs.continue == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          have=$(gh release view finish-tests --json assets -q '.assets[].name')
+          tests=""
+          for t in $(grep -oE 'ft-[0-9]+-[0-9]+-[0-9]{8}-[0-9]{6}' finish-reel.txt | sort -u); do
+            if grep -qE "^$t-.+-depth\.mp4$" <<< "$have"; then tests="$tests $t"; fi
+          done
+          tests="${tests# }"
+          if [ -z "$tests" ]; then echo "no finish came back"; exit 0; fi
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/finish-check.yml/dispatches" \
+            -f ref=main -f "inputs[tests]=$tests"
+          echo "finish-check started for $tests"
+          if [ -n "${{ inputs.sequence }}" ]; then
+            gh api -X POST "repos/${{ github.repository }}/actions/workflows/sequence-cut.yml/dispatches" -f ref=main \
+              -f "inputs[shots]=${{ inputs.sequence }}"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: finish-reel
+          path: |
+            finish-work/*/*.mp4
+            finish-work/*/*/*.mp4
+            finish-work/*/*.json
+            finish-work/*/out/
+            colab-logs/
+          if-no-files-found: ignore
+          retention-days: 7

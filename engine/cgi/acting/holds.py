@@ -31,7 +31,7 @@ HOLD = re.compile(r"\b(holds?|holding|carr(?:y|ies|ying)|cradl(?:e|es|ing)|clutc
 IN_HANDS = re.compile(r"\bin (?:her|his|their|both) hands\b", re.I)
 PICK = re.compile(r"\b(lifts?|lifting|raises?|raising|picks? up)\b", re.I)    # from its place in the set
 CLAUSE = re.compile(r"[;:.!?]")
-OWN_MOTION = ("strike", "sway", "rise")                  # a prop that moves on its own is not held
+OWN_MOTION = ("strike", "sway", "rise", "turn", "shape")   # a prop that moves on its own, or that hands work: not held
 HELD = ("hold", "give")
 PASS_SECONDS = 1.0                                       # a give with no taking beat: how long it takes
 

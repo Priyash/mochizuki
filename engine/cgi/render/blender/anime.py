@@ -18,14 +18,30 @@ modelled one without changing a shot.
 """
 from __future__ import annotations
 
+import importlib.util
 import math
+from pathlib import Path
 
 import bmesh
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 from . import props, toon
 from .keys import ch, key_curve, mix
+
+
+def _staging(module: str):
+    """A module of engine/cgi/staging by its file: Blender's Python has no engine package, and the hands Blender
+    builds must be the ones the plan placed (their size, their fingers' length)."""
+    path = Path(__file__).resolve().parents[2] / "staging" / f"{module}.py"
+    spec = importlib.util.spec_from_file_location(f"cgi_staging_{module}", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+hands = _staging("hands")
 
 SKIN = {"child": [1.0, 0.84, 0.74], "adult": [1.0, 0.83, 0.73], "old": [0.95, 0.8, 0.71]}
 WHITE = [0.97, 0.97, 0.99]
@@ -474,15 +490,15 @@ def figure(kit: props.Kit, c: dict, frames: int):
               [r(0.12 if kid else 0.095), r(0.11 if kid else 0.09)], skin_m, root, levels=1)
     for side in ("L", "R"):
         wr, el = j[f"wrist_{side}"], j[f"elbow_{side}"]
-        sx = 1 if side == "L" else -1
-        hand_parent = root
         if moving:
-            hand_parent, el, wr = _moving_arm(name, side, j, moving[side], radii, jacket, root, frames,
-                                              shares[side], cuffs[side], skin_m, band, H)
+            _moving_arm(name, side, j, moving[side], radii, jacket, root, frames, shares[side], cuffs[side], skin_m,
+                        band, H)
         elif shares[side] < 1.0:
             cuff = el + (wr - el) * shares[side]
             _bare_forearm(name, side, cuff - (wr - el).normalized() * 0.05 * H, wr, skin_m, root, H, band)
-        _hand(name, side, wr, (wr - el).normalized(), sx, moving is not None, H, skin_m, hand_parent, band)
+        work = (c.get("hands") or {}).get(side)
+        hand_ob = _hand(name, side, hands.unit(fig), (work or {}).get("pose", "relaxed"), skin_m, root)
+        _place_hand(hand_ob, moving[side] if moving else None, work, hands.at_rest(fig, side), frames)
         an, toe = j[f"ankle_{side}"], j[f"toe_{side}"]
         skin_body(f"{name}.foot{side}", [an + Vector((0, 0, 0.03 * H)), toe], [(0, 1)],
                   [r(0.085, 0.07), r(0.075, 0.05)], white, root, levels=2)
@@ -523,7 +539,6 @@ def _forearm_share(sleeve: float, upper: float, fore: float) -> float:
 
 BARE = {"child": (0.095, 0.07), "adult": (0.085, 0.065), "old": (0.09, 0.068)}   # the bare forearm's radii (x H),
                                                                                   # at its cuff end and at the wrist
-HAND = {"child": 1.0, "adult": 1.15, "old": 1.1}                                  # a hand's size, as a share of H
 
 
 def _bare_forearm(name: str, side: str, start: Vector, wr: Vector, skin_m, parent, H: float, band: str):
@@ -533,23 +548,75 @@ def _bare_forearm(name: str, side: str, start: Vector, wr: Vector, skin_m, paren
                      levels=2)
 
 
-def _hand(name: str, side: str, wr: Vector, d: Vector, sx: int, in_arm: bool, H: float, skin_m, parent, band: str):
-    """A hand on the wrist, pointing along `d`: a palm that is wider than the wrist and thin, four fingers as one
-    tapering block, and a thumb that leaves the palm's base and stands apart from it. The old hand was a thin
-    stub half the width of the sleeve and a thumb a third of its own length: from behind, with a sleeve to the
-    wrist, it was a rolling pin. The thumb is on the inside (towards the other hand); in a moving arm's own
-    space the forearm's X runs to the figure's left, so the inside is -X on the left hand and +X on the right."""
-    k = HAND[band] * H
-    across = Vector((-1, 0, 0)) if in_arm else d.cross(Vector((0, 0, 1)))
-    across = across.normalized() if across.length > 1e-4 else Vector((-1, 0, 0))
-    palm = wr + d * 0.28 * k
-    tip = wr + d * 0.52 * k
-    root_of_thumb = wr + d * 0.08 * k + across * (sx * 0.10 * k)
-    tip_of_thumb = wr + d * 0.31 * k + across * (sx * 0.21 * k)
-    return skin_body(f"{name}.hand{side}", [wr - d * 0.03 * k, palm, tip, root_of_thumb, tip_of_thumb],
-                     [(0, 1), (1, 2), (0, 3), (3, 4)],
-                     [(0.085 * k, 0.07 * k), (0.14 * k, 0.06 * k), (0.095 * k, 0.04 * k),
-                      (0.06 * k, 0.05 * k), (0.042 * k, 0.036 * k)], skin_m, parent, levels=2)
+def _hand(name: str, side: str, k: float, pose: str, skin_m, parent):
+    """A hand with a palm, four fingers and a thumb, in one of staging/hands.py's shapes, built in its own space
+    (fingers along +Z, the palm facing +Y, the wrist at the origin). `k` is its unit in metres. Its parts are laid
+    into one another and made one skin (a voxel remesh, then smoothed), so the depth guide has a hand's outline,
+    gaps between the fingers and all: a mitten was painted as a mitten."""
+    bm = bmesh.new()
+
+    def bead(at, r: float, scale=(1.0, 1.0, 1.0)):
+        m = Matrix.Translation([x * k for x in at]) @ Matrix.Diagonal((*[s * r * k for s in scale], 1.0))
+        bmesh.ops.create_uvsphere(bm, u_segments=12, v_segments=8, radius=1.0, matrix=m)
+
+    def chain(pts: list, radii: list):
+        for (p, q), (r0, r1) in zip(zip(pts, pts[1:]), zip(radii, radii[1:])):
+            n = max(2, math.ceil(math.dist(p, q) / (0.45 * min(r0, r1))))
+            for i in range(n + 1):
+                t = i / n
+                bead([p[j] + (q[j] - p[j]) * t for j in range(3)], r0 + (r1 - r0) * t)
+    P = hands.PALM
+    chain([[0, 0, -0.03], [0, 0, 0.03]], [0.062, 0.066])                                # into the wrist
+    for x in (-0.064, -0.022, 0.022, 0.064):                                            # the palm: thicker at its heel
+        chain([[x * 0.72, 0.004, 0.035], [x, 0.0, P * 0.55], [x * 1.04, -0.004, P]], [0.05, 0.047, 0.036])
+    sx = 1.0 if side == "L" else -1.0
+    chain([[sx * 0.04, 0.02, 0.045], [sx * 0.075, 0.02, 0.1]], [0.05, 0.042])            # the ball of the thumb
+    for f in hands.FINGERS:
+        r = 0.031 if f != "little" else 0.027
+        chain(hands.finger(pose, f, side), [r * 1.08, r, r * 0.93, r * 0.78])
+    chain(hands.thumb(pose, side), [0.046, 0.039, 0.035, 0.028])
+    ob = _object(f"{name}.hand{side}", bm, [skin_m], parent)
+    rm = ob.modifiers.new("skin", "REMESH")
+    rm.mode = "VOXEL"
+    rm.voxel_size = 0.0125 * k
+    rm.use_smooth_shade = True
+    sm = ob.modifiers.new("smooth", "SMOOTH")
+    sm.factor, sm.iterations = 0.5, 4
+    dg = bpy.context.evaluated_depsgraph_get()                    # made once: the shape does not change in a shot
+    me = bpy.data.meshes.new_from_object(ob.evaluated_get(dg))
+    ob.modifiers.clear()
+    old, ob.data = ob.data, me
+    bpy.data.meshes.remove(old)
+    return ob
+
+
+def _turn_hand(ob, along, palm) -> None:
+    """Turn a hand so its fingers point `along` and its palm faces `palm`."""
+    z, y = hands.square(along, palm)
+    x = hands.cross(y, z)
+    ob.rotation_quaternion = Matrix((x, y, z)).transposed().to_quaternion()
+
+
+def _place_hand(ob, arm: list | None, hand: dict | None, rest: dict, frames: int) -> None:
+    """Put a hand on its wrist: keyed through the shot where the plan moves it, else at rest."""
+    ob.rotation_mode = "QUATERNION"
+    if not (arm and hand):
+        ob.location = rest["wrist"]
+        _turn_hand(ob, rest["along"], rest["palm"])
+        return
+    last, before = None, None
+    for f in range(min(frames, len(arm))):
+        pose = (tuple(arm[f][3:]), tuple(hand["turn"][f]))
+        if pose == last and f + 1 < frames:
+            continue
+        ob.location = arm[f][3:]
+        _turn_hand(ob, hand["turn"][f][:3], hand["turn"][f][3:])
+        if before is not None and before.dot(ob.rotation_quaternion) < 0:
+            ob.rotation_quaternion.negate()                        # the short way round between keys
+        before = ob.rotation_quaternion.copy()
+        ob.keyframe_insert("location", frame=f + 1)
+        ob.keyframe_insert("rotation_quaternion", frame=f + 1)
+        last = pose
 
 
 def _moving_arm(name: str, side: str, j: dict, track: list, radii: list, mat, root, frames: int,
@@ -559,7 +626,7 @@ def _moving_arm(name: str, side: str, j: dict, track: list, radii: list, mat, ro
     upper sleeve turns at the shoulder, the forearm follows the elbow and turns there. Each piece is built along
     its own +Z, so a turn of +Z onto the bone poses it. The forearm's sleeve ends at its cuff (`share` of the
     forearm, `cuff` its radii there) and the bare forearm that follows it is built on it, so it turns with it.
-    Returns the forearm (the hand's parent) and the elbow and wrist the hand is built on, in its own space."""
+    The hand is placed on the wrist by itself (_place_hand): it turns at the wrist as its work asks."""
     k = 5 if side == "L" else 8                            # the sleeve's radii: shoulder, elbow, wrist
     sh = j[f"shoulder_{side}"]
     upper = (j[f"elbow_{side}"] - sh).length
@@ -587,7 +654,7 @@ def _moving_arm(name: str, side: str, j: dict, track: list, radii: list, mat, ro
         fo_ob.keyframe_insert("location", frame=f + 1)
         fo_ob.keyframe_insert("rotation_quaternion", frame=f + 1)
         last = pose
-    return fo_ob, Vector((0, 0, 0)), Vector((0, 0, fore))
+
 
 
 def _face(kit, c, lk, head: Head, head_ob, H: float, f: dict, frames: int, band: str):

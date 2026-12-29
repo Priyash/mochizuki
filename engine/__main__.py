@@ -383,7 +383,8 @@ def main(argv=None) -> int:
     a.add_argument("--out", default="probe-out")
     a = sub.add_parser("finish-test", help="one shot's AI finish on a Kaggle T4 (or Colab), outside the ledger "
                                           "(render it with --guides first)")
-    a.add_argument("shot", nargs="?", help="the shot (not with --collect)")
+    a.add_argument("shot", nargs="?", help="the shot, or several (1-02,1-03): a reel, painted in one GPU session "
+                                               "(not with --collect)")
     a.add_argument("--engine", default=steps.FINISH,
                    help="finish engines, comma-separated: ai_finish, a variant such as ai_finish_720, or both")
     a.add_argument("--controls", default="depth,lines", help="the guides to finish from, one job each")

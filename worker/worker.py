@@ -982,8 +982,9 @@ class WanFinish:
                     frames_in = [_image(f) for f in prev[-ov:]] + frames_in[ov:]   # given only as a still to look
                     mask = [keep] * ov + [paint] * (frames - ov)     # at, it painted the shot afresh (a jump)
                 dev = self.pipe._execution_device          # the pipeline moves given embeddings in dtype only
+                said = clip_prompt(job, n)
                 kwargs = {"video": frames_in, "mask": mask, "reference_images": refs or None,
-                          "prompt_embeds": self.embeds[job["prompt"]].to(dev),
+                          "prompt_embeds": self.embeds[said].to(dev),
                           "negative_prompt_embeds": self.embeds[self.negative].to(dev),
                           "height": h, "width": w, "num_frames": frames, "num_inference_steps": steps,
                           "guidance_scale": c.get("guidance_scale", 5.0),
@@ -1023,6 +1024,12 @@ class WanFinish:
             info["step_seconds"] = round(sum(secs) / len(secs), 1) if secs else None
             shutil.rmtree(ck.dir, ignore_errors=True)       # the clip is made: its checkpoint has done its work
         return info
+
+
+def clip_prompt(job: dict, n: int) -> str:
+    """The prompt of clip `n` of a finish: its own (clip_prompts: the acting of its seconds), else the shot's."""
+    own = job.get("clip_prompts") or []
+    return own[n] if n < len(own) else job["prompt"]
 
 
 def _image(arr):
@@ -1329,7 +1336,8 @@ def _upscale(cfg: dict, dtype: str, jobs: list[dict], engines: dict):
 
 def _finish(cfg: dict, dtype: str, jobs: list[dict], engines: dict):
     negative = cfg.get("negative_prompt") or engines.get("negative_prompt", "")
-    return WanFinish(cfg, dtype, [j["prompt"] for j in jobs], negative)
+    said = [x for j in jobs for x in (j["prompt"], *(j.get("clip_prompts") or []))]
+    return WanFinish(cfg, dtype, list(dict.fromkeys(said)), negative)
 
 
 GENERATORS = {"refs": (_refs, StubImage), "keyframe": (_keyframe, StubImage), "video": (_video, StubVideo),
@@ -1444,9 +1452,13 @@ def run(manifest: Path, inputs: Path, out: Path, engine_set: str, expect_batch: 
         broken = 0                                         # machine failures in a row (blank, NaN, CUDA)
         last_err = ""
         factor = float(m.get("slow_factor", 3))
+        pace = None                                        # a finish's own pace here: time taken / time estimated
         for n, job in enumerate(jobs):
             est = float(job.get("est_seconds", 0))
-            if time.time() + est > deadline:
+            # A finish's estimate is a T4's, ten times an A100's: a reel's first is always tried, and what is left
+            # is judged by how long the ones before took here (its 6 s shots were all skipped by the estimate).
+            need = est if job["kind"] != "finish" else est * pace * 1.1 if pace is not None else 0.0
+            if time.time() + need > deadline:
                 continue                                   # left for the next session
             if broken >= 2:
                 log(f"stopping {name}: 2 jobs in a row failed the same machine way ({last_err[:120]}); "
@@ -1474,6 +1486,8 @@ def run(manifest: Path, inputs: Path, out: Path, engine_set: str, expect_batch: 
                 log(f"{job['key']} ok in {took:.0f} s (estimate {est:.0f} s) [{n + 1}/{len(jobs)}]", event="job.ok",
                     key=job["key"], seconds=round(took), estimate=round(est), step=f"{n + 1}/{len(jobs)}")
                 broken = 0
+                if est > 0:
+                    pace = max(pace or 0.0, took / est)
                 if est > 0 and took > factor * est:
                     slow += 1
             except Paused as e:                            # a resumable job: the next session carries it on
