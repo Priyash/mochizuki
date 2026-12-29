@@ -65,6 +65,10 @@ def test_a_hand_written_field_is_never_changed(proj):
 
 
 def test_the_sheets_play_the_pack(proj):
+    acting = proj.style_bible / "acting.json"
+    data = json.loads(acting.read_text(encoding="utf-8"))
+    data["shots"].pop("1-22")                                           # a draft again, for the pack to play
+    acting.write_text(json.dumps(data), encoding="utf-8")
     drafted = dirn.direction_for(proj, "1-22")                          # Sayo alone, presenting the dishes
     assert drafted.beats[0].restraint >= 0.8 and drafted.beats[0].gaze == "down"
     written = dirn.load_acting(proj)["1-11"]["beats"]

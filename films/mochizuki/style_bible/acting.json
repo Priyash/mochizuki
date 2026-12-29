@@ -889,7 +889,9 @@
           "who": "sayo",
           "emotion": "tenderness",
           "intensity": 0.4,
-          "action": "an open hand to each dish in turn: rice, fish, pickles, soup"
+          "action": "an open hand to each dish in turn: rice, fish, pickles, soup",
+          "restraint": 0.8,
+          "gaze": "down"
         }
       ],
       "posture": {
