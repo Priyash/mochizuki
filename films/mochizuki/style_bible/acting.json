@@ -337,8 +337,7 @@
     "1-10": {
       "characters": [],
       "props": [
-        "bowl",
-        "rice"
+        "bowl"
       ],
       "camera": {
         "framing": "INSERT",
