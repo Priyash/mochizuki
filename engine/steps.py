@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .cgi import config as cgi_config
-from .generators import engine_settings
+from .generators import engine_settings, wan_segments
 from .ledger import BudgetExceeded, Ledger, not_a_failure
 from .project import Project, Shot, job_key, ref_shot
 
@@ -379,6 +379,20 @@ def finish_cast(p: Project, s: Shot) -> list[str]:
         return []
 
 
+def handled(p: Project, s: Shot) -> list[str]:
+    """The props someone in the shot holds or works on that have a still of their own: the shot is about them
+    whether its words name them or not ("traces the gold seam" is the bowl's)."""
+    d, _ = _acting(p, s)
+    stills = {r.stem.split("_")[0].lower() for r in p.references()}
+    return list(dict.fromkeys(a["prop"] for a in (d.actions if d else []) if a.get("who") and a.get("prop") in stills))
+
+
+def hands_only(p: Project, s: Shot) -> bool:
+    """An insert shows hands and things, no one's face."""
+    d, _ = _acting(p, s)
+    return bool(d and d.camera.framing == "INSERT")
+
+
 def _is_box(v) -> bool:
     return isinstance(v, (list, tuple)) and len(v) == 4 and all(isinstance(n, (int, float)) for n in v)
 
@@ -430,7 +444,7 @@ def finish_subjects(p: Project, s: Shot) -> list[Path]:
     """The sheets a shot's finish is about: those its words name and everyone in its 3D render (finish_cast),
     characters first; never the style still (a whole scene, whose people are not the film's cast)."""
     words = s.shot.lower()
-    cast = [c for c in finish_cast(p, s) if not re.search(rf"\b{re.escape(c.lower())}\b", words)]
+    cast = [c for c in finish_cast(p, s) + handled(p, s) if not re.search(rf"\b{re.escape(c.lower())}\b", words)]
     named = replace(s, shot=f"{s.shot} {' '.join(cast)}") if cast else s
     return [r for r in p.refs_for(named, limit=len(p.references())) if not r.stem.lower().startswith("style")]
 
@@ -504,12 +518,25 @@ def acting_words(p: Project, s: Shot) -> dict[str, str]:
     return {who: f"{base} {' '.join(w for w, _ in timed)}" for who, timed in acting_times(p, s).items()}
 
 
-def acting_line(p: Project, s: Shot, seen: dict, shown: set[str]) -> str:
+def _during(beats: list, window: tuple[float, float] | None) -> list:
+    """The beats that play in `window` (seconds): those that start in it, and the one already on as it begins. A
+    beat that starts in its last moments belongs to what follows."""
+    beats = sorted(beats, key=lambda b: b.t)
+    if window is None:
+        return beats
+    t0, t1 = window
+    on = [b for b in beats if b.t <= t0 + 0.05]
+    return on[-1:] + [b for b in beats if t0 + 0.05 < b.t < t1 - 0.25]
+
+
+def acting_line(p: Project, s: Shot, seen: dict, shown: set[str], window: tuple[float, float] | None = None) -> str:
     """The acting, for the faces the camera sees (not those seen from behind): each beat's feeling as the face
     shows it, held in where the sheet holds it in, and whom or what they look at when it is in the frame, and
     who speaks. The depth guide has a head's shape and turn, not its face, and the prompt said nothing of the
     acting: every finish gave a pleasant, generic smile, whatever the beat (1-11's sorrow held in, then the
-    warmth as Sayo lifts her eyes to the child)."""
+    warmth as Sayo lifts her eyes to the child). `window`: only what plays in those seconds of the shot, for one
+    of the clips a long shot is painted in: told the whole shot's acting, each clip played all of it, and Sayo was
+    still worried in the beat where she smiles (1-11, 12 Dec)."""
     d, lines = _acting(p, s)
     if d is None:
         return ""
@@ -520,7 +547,7 @@ def acting_line(p: Project, s: Shot, seen: dict, shown: set[str]) -> str:
         if facing.get(who) == "back" or (shown and who not in shown and who not in seen):
             continue
         parts: list[str] = []
-        for b in sorted((b for b in d.beats if b.who in ("", who)), key=lambda b: b.t):
+        for b in _during([b for b in d.beats if b.who in ("", who)], window):
             face = _face(b)
             look = b.gaze.lower()
             if look in d.characters and look != who:
@@ -531,7 +558,8 @@ def acting_line(p: Project, s: Shot, seen: dict, shown: set[str]) -> str:
                 face += f", looking {look}"
             if not parts or parts[-1] != face:
                 parts.append(face)
-        said = [ln for ln in lines if ln.who == who and ln.on_screen and not ln.nonverbal]
+        said = [ln for ln in lines if ln.who == who and ln.on_screen and not ln.nonverbal
+                and (window is None or window[0] - 2.0 <= ln.at < window[1])]      # a line lasts a few seconds
         if not parts and not said:
             continue
         line = f"{who.title()}: {'; then '.join(parts)}." if parts else ""
@@ -573,6 +601,26 @@ def hands_line(p: Project, s: Shot, seen: dict, shown: set[str]) -> str:
     return " ".join(dict.fromkeys(out))
 
 
+WORKING = {      # what hands do to a prop (staging/hands.py), as the finish is told it
+    "strike": "{who} swings {thing} with both hands round its handle.",
+    "turn": "{who}'s two bare hands fold {thing} over, fingers under its edge.",
+    "shape": "{who}'s two bare hands roll {thing} between the palms.",
+    "trace": "The tip of {who}'s index finger moves along the gold seam of {thing}, held in the other hand.",
+}
+
+
+def work_line(p: Project, s: Shot, seen: dict) -> str:
+    """What working hands do (the acting sheet's strike by someone, turn, shape and trace), said for the props the
+    camera sees: the 3D shows the hands doing it, and the words say the same."""
+    d, _ = _acting(p, s)
+    if d is None:
+        return ""
+    out = [WORKING[a["do"]].format(who=a["who"].title(), thing=f"the {a['prop'].replace('_', ' ')}")
+           for a in d.actions if a.get("do") in WORKING and a.get("who")
+           and isinstance(seen.get(a.get("prop")), (int, float)) and seen[a["prop"]] > 0]
+    return " ".join(dict.fromkeys(out))
+
+
 def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
     """The stills a shot's finish is painted from: its subjects (finish_subjects), at most max_refs. A
     character the render shows must be painted from her sheet. A character sheet is cut to its views for this
@@ -586,9 +634,13 @@ def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
     way = guide_seen(p, s.id).get("facing")
     facing: dict = way if isinstance(way, dict) else {}
     views = []
+    insert = hands_only(p, s)
     for r in finish_subjects(p, s):
         who = r.stem.split("_")[0].lower()
-        boxes = sheet_views(crops.get(r.stem), acted.get(who, words), facing.get(who), timed.get(who))
+        entry = crops.get(r.stem)
+        if insert and isinstance(entry, list) and not _is_box(entry):    # hands at work: her figure, for her sleeves
+            entry = [v for v in entry if not (isinstance(v, dict) and v.get("match"))]      # and skin, never a face
+        boxes = sheet_views(entry, acted.get(who, words), facing.get(who), timed.get(who))
         if boxes:
             views.append([crop_ref(p, r, b) if b else r for b in boxes])
     out = [v[k] for k in range(max((len(v) for v in views), default=0)) for v in views if k < len(v)]
@@ -623,7 +675,20 @@ def in_frame(p: Project, s: Shot, cfg: dict, seen: dict, people: set[str]) -> st
     return f"In the frame: {', '.join(said)}." if said else ""
 
 
-def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:
+FINISH_OVERLAP = 5         # frames a chained finish clip shares with the one before (worker.FINISH_OVERLAP)
+
+
+def finish_windows(s: Shot, cfg: dict) -> list[tuple[float, float]]:
+    """The seconds of the shot each clip of its finish covers (the worker's own clips: 81 frames, chained)."""
+    fps = int(cfg.get("fps", 16))
+    out, start = [], 0
+    for n in wan_segments(float(s.seconds), fps, int(cfg.get("max_frames", 81)), overlap=FINISH_OVERLAP):
+        out.append((start / fps, (start + n) / fps))
+        start += n - FINISH_OVERLAP
+    return out
+
+
+def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path], window: tuple[float, float] | None = None) -> str:
     """The finish's prompt: its own look (engines.ai_finish.style, in place of style.txt, which describes the
     3D render's toon look), where the scene is (engines.ai_finish.place: the film's own geography, so what the
     finish paints is of that place), the scene's light (engines.ai_finish.light), the shot, what the camera actually
@@ -651,8 +716,12 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> str:
     turned: dict[str, str] = facing if isinstance(facing, dict) else {}
     ways = {"back": "is seen from behind", "side": "is seen in profile"}
     turns = " ".join(f"{n.title()} {ways[w]}." for n in sorted(shown) if (w := turned.get(n, "")) in ways)
-    turns = f"{turns} {hands_line(p, s, seen, shown)}".strip()          # then what their hands do
-    acting = acting_line(p, s, seen, shown)
+    insert = hands_only(p, s)
+    if insert:                                       # no face in it: said, and no face's acting
+        cast = [c.title() for c in finish_cast(p, s) if c in seen]
+        turns = f"Only {' and '.join(cast)}'s hands and arms are in the frame, no face." if cast else ""
+    turns = " ".join(x for x in (turns, hands_line(p, s, seen, shown), work_line(p, s, seen)) if x)
+    acting = "" if insert else acting_line(p, s, seen, shown, window)
     return "\n".join(x for x in ((cfg.get("style") or "").strip(), place, light, shot, frame, turns, acting, people)
                      if x)
 
@@ -664,19 +733,44 @@ def _finish_key(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH,
     refs = finish_refs(p, s, cfg)
     stills = ",".join(_fingerprint(r) for r in refs)
     tail = "" if engine == FINISH else f"|{engine}"
-    return job_key(s.id, "finish", idx, f"{finish_prompt(p, s, cfg, refs)}|{control or cfg.get('control', 'depth')}"
+    said = "|".join(dict.fromkeys([finish_prompt(p, s, cfg, refs), *clip_prompts(p, s, cfg, refs)]))
+    return job_key(s.id, "finish", idx, f"{said}|{control or cfg.get('control', 'depth')}"
                                         f"|{_fingerprint(clip)}|{stills}{tail}")
+
+
+def clip_prompts(p: Project, s: Shot, cfg: dict, refs: list[Path]) -> list[str]:
+    """Each clip's own prompt, for a shot painted in more than one: the shot's, with the acting that plays in the
+    clip (acting_line's window). Empty for a shot of one clip."""
+    windows = finish_windows(s, cfg)
+    return [finish_prompt(p, s, cfg, refs, w) for w in windows] if len(windows) > 1 else []
+
+
+def sheets_missing(p: Project, s: Shot, refs: list[Path]) -> bool:
+    """Whether the finish would have to make someone up: no stills are approved at all, or a person whose face the
+    camera sees has none among `refs`. A shot with nobody in it (an insert of pampas grass, the moon) needs none,
+    nor does a person seen from behind, for whom a sheet's face is left out on purpose (sheet_views)."""
+    if not p.references():
+        return True
+    if refs:
+        return False
+    seen = guide_seen(p, s.id)
+    way = seen.get("facing")
+    facing: dict = way if isinstance(way, dict) else {}
+    return any(facing.get(c) != "back" for c in finish_cast(p, s) if not seen or c in seen)
 
 
 def finish_spec(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH,
                 control: str | None = None) -> dict | None:
-    """The job that finishes `s` from its guide clip: None while the shot has no reference stills."""
+    """The job that finishes `s` from its guide clip: None while someone in it has no reference still."""
     cfg = finish_config(p, engine)
     refs = finish_refs(p, s, cfg)
-    if not refs:
+    if sheets_missing(p, s, refs):
         return None
     spec = _spec(p, s, "finish", idx, finish_prompt(p, s, cfg, refs), control=p.rel(clip), engine=engine,
                  media="video", refs=[p.rel(r) for r in refs])
+    each = clip_prompts(p, s, cfg, refs)
+    if each:                                         # a shot of several clips: each has the acting of its seconds
+        spec["clip_prompts"] = each
     people = people_clip(p, s.id, clip)
     if people is not None:                           # where the people are: the worker holds the 3D on the rest
         spec["people"] = p.rel(people)

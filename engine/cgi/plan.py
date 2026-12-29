@@ -21,15 +21,15 @@ from .acting import direction as dirn
 from .acting import holds, retarget, timing
 from .acting.capture import Track, resample, smooth
 from .config import by_chapter, settings, work_dir
-from .staging import costume, figure, layout, palette
+from .staging import costume, figure, hands, layout, palette
 
 POSTURE_HEAD = {"standing": 0.9, "walking": 0.9, "kneeling": 0.54, "seiza": 0.52}   # eye height / body height
 POSTURE_HANDS = {"standing": 0.55, "walking": 0.55, "kneeling": 0.36, "seiza": 0.34}
 
 PROP_CENTRE = {"mortar": 0.4, "mallet": 0.0, "bowl": 0.03, "lantern": 0.0, "rice": 0.04, "cushion": 0.04,
-               "tray": 0.03, "dumplings": 0.12, "pampas": 0.5}
+               "tray": 0.03, "dumplings": 0.12, "pampas": 0.5, "mochi": 0.0}
 PROP_FRAME = {"mortar": 1.1, "bowl": 0.2, "lantern": 0.5, "rice": 0.45, "cushion": 0.7, "tray": 0.45,
-              "dumplings": 0.38, "pampas": 1.2, "mallet": 0.9, "hearth": 1.2}   # an insert shows the whole thing
+              "dumplings": 0.38, "pampas": 1.2, "mallet": 0.9, "hearth": 1.2, "mochi": 0.3}   # the whole thing
 CAMERA_HOME = (0.0, -3.2, 1.0)          # where a camera stands to look at something far away (the moon)
 CROWD_SPACING = 0.9
 
@@ -81,7 +81,9 @@ def character_entries(p, cfg: dict, d, chapter: int, the_set: dict) -> list[dict
         stand_in = cfg.get("stand_in", "anime")
         if not spec.get("procedural") and not has_model and stand_in == "anime":
             framed = d.camera.subject == f"{name}:hands" and posture in ("standing", "walking")
-            arms = "front" if framed or name in holds.holders(d) else ""     # hands in front: they hold something
+            busy = name in holds.holders(d) or any(
+                a.get("who") == name and a.get("do") in (*hands.WORK, "strike") for a in d.actions)
+            arms = "front" if framed or busy else ""     # hands in front: they hold something
             fig = figure.skeleton(height, float(look.get("age", 30)), posture, arms=arms)
         out.append({"name": name, "at": list(mark["at"]), "yaw": float(mark.get("yaw", 0)), "posture": posture,
                     "height": height, "colour": spec.get("colour", [0.5, 0.5, 0.5]),
@@ -296,6 +298,90 @@ def mallet_motion(frames: int, fps: int, strikes: list[float]) -> list[dict]:
     return [{"frame": i + 1, "at": v[:3], "rot": v[3:]} for i, v in enumerate(stepped)]
 
 
+def swing_motion(props: dict, chars: dict, d, frames: int, fps: int) -> list[str]:
+    """The mallet through the strokes of whoever swings it (a strike with a "who"): lifted over the mortar at her
+    arms' reach, a little higher (anticipation), down on ones, held on the hit, a small rebound. Its handle runs
+    back to her hands (staging/hands.py SWING), and her hands stay on it (arm_motion). Without a "who" it moves by
+    itself (mallet_motion), as an insert of the mortar may show it. Returns who swings."""
+    pr = props.get("mallet")
+    acts = [a for a in d.actions if a.get("prop") == "mallet" and a.get("do") == "strike" and a.get("who") in chars]
+    if pr is None or not acts:
+        return []
+    c = chars[acts[0]["who"]]
+    facing = list(layout.facing_vec(c["yaw"]))
+    keys: list[tuple[int, str, str]] = [(0, "up", "ease")]
+    for t in sorted(float(a["at"]) for a in acts):
+        fi = timing.seconds_to_frame(t, fps)
+        keys += [(max(1, fi - 9), "high", "ease"), (fi, "hit", "fall"), (fi + 3, "hit", "hold"),
+                 (fi + 9, "rebound", "ease"), (fi + 26, "up", "ease")]
+    keys.sort(key=lambda x: x[0])
+    vals: list[list[float]] = []
+    for f in range(frames):
+        prev = max((k for k in keys if k[0] <= f), key=lambda k: k[0])
+        nxt = min((k for k in keys if k[0] > f), key=lambda k: k[0], default=None)
+        g0, a0 = hands.swing_pose(prev[1], c["at"], facing, c["height"])
+        k = 0.0
+        g1, a1 = g0, a0
+        if nxt is not None:
+            t = (f - prev[0]) / (nxt[0] - prev[0])
+            k = t * t if nxt[2] == "fall" else (0.0 if nxt[2] == "hold" else timing.ease(t, 0.8))
+            g1, a1 = hands.swing_pose(nxt[1], c["at"], facing, c["height"])
+        vals.append([*hands.lerp(g0, g1, k), a0 + (a1 - a0) * k])
+    turn = math.degrees(math.atan2(-facing[1], -facing[0]))
+    motion: list[dict[str, Any]] = []
+    for i, v in enumerate(timing.mixed(vals, fast=0.06)):
+        axis = hands.swing_axis(v[3], facing)
+        head = hands.add(v[:3], axis, -hands.GRIP_MIDDLE)
+        motion.append({"frame": i + 1, "at": [round(x, 4) for x in head], "rot": [0.0, round(v[3], 3), round(turn, 3)],
+                       "axis": [round(x, 5) for x in axis]})
+    pr.update(motion=motion, at=[*motion[0]["at"]], rot=[*motion[0]["rot"]])
+    return [c["name"]]
+
+
+MOCHI_AHEAD = 0.05       # a ball of mochi being shaped is held this far ahead of the wrists at rest
+
+
+def work_motion(props: dict, chars: dict, d, frames: int, fps: int) -> None:
+    """What hand work does to its prop: mochi goes round between the palms that shape it; the mound of rice lifts
+    and turns over as it is folded; a bowl whose seam is traced turns that seam to the camera's side."""
+    for a in d.actions:
+        pr, c = props.get(a.get("prop", "")), chars.get(a.get("who", ""))
+        if a.get("do") not in hands.WORK or pr is None or c is None:
+            continue
+        if a["do"] == "shape":
+            at = hands.add(hands_point(c), layout.facing_vec(c["yaw"]), MOCHI_AHEAD)
+            pr["motion"] = [{"frame": f + 1, "at": [round(x, 4) for x in at],
+                             "rot": [0.0, round(6 * math.sin(math.tau * hands.SHAPE_RATE * f / fps), 2),
+                                     round(-120.0 * hands.SHAPE_RATE * f / fps, 2)]} for f in range(frames)]
+            pr["at"] = list(at)
+        elif a["do"] == "turn":
+            rest, base = pr.get("motion"), list(pr["at"])
+            t0, t1 = float(a.get("at", 0)), float(a["until"])
+            away = math.degrees(math.atan2(c["at"][1] - base[1], c["at"][0] - base[0]))
+            motion = rest or [{"frame": f + 1, "at": list(base), "rot": [0.0, 0.0, 0.0]} for f in range(frames)]
+            for f in range(frames):
+                x = (f / fps - t0) / (t1 - t0)
+                if 0.22 < x < 0.8:                         # lifted by its near edge, over, and pressed down again
+                    up = math.sin(math.pi * (x - 0.22) / 0.58)
+                    motion[f] = {"frame": f + 1, "at": [base[0], base[1], round(base[2] + 0.028 * up, 4)],
+                                 "rot": [0.0, round(-24.0 * up, 2), round(away, 2)]}
+                else:
+                    motion[f] = {**motion[f], "rot": [0.0, motion[f]["rot"][1], round(away, 2)]}
+            pr["motion"] = motion
+
+
+def seam_to(props: dict, d, loc: list[float]) -> None:
+    """A bowl whose seam someone traces is turned so the seam (on its own -Y side) is towards the camera: a layout
+    artist shows what the shot is about."""
+    for a in d.actions:
+        pr = props.get(a.get("prop", ""))
+        if a.get("do") == "trace" and pr is not None:
+            at = pr["at"]
+            pr["rot"] = [0.0, 0.0, round(math.degrees(math.atan2(loc[0] - at[0], -(loc[1] - at[1]))), 2)]
+            for m in pr.get("motion") or []:
+                m["rot"] = list(pr["rot"])
+
+
 def sway(frames: int, fps: int, seed: int, base: dict, degrees: float = 3.0) -> list[dict]:
     a = timing.wobble(frames, fps, seed, degrees, 0.3)
     b = timing.wobble(frames, fps, seed + 1, degrees * 0.7, 0.23)
@@ -467,7 +553,6 @@ def present_to_camera(props: dict, chars: dict, cam: dict, d, frames: int, fps: 
     return moved
 
 
-GRASP_GAP = 0.02         # a hand holds a prop this far out from its side
 HANDOFF = 0.15           # of a give's time: the taker's hands are on the prop this long before its middle, the
                          # giver's leave this long after: for a moment both hold it, as a hand-over goes
 
@@ -496,42 +581,88 @@ def hands_on(acts: list[dict], who: str, t: float) -> float:
     return w
 
 
+def _turned(v: list[float], yaw_deg: float) -> list[float]:
+    """A direction of the set in the figure's own space."""
+    return figure.to_local(v, [0.0, 0.0, 0.0], yaw_deg)
+
+
+def hand_targets(props: dict, c: dict, acts_of: dict, d, f: int, fps: int, side: str) -> list[tuple[float, dict]]:
+    """Where one hand of `c` is to be at frame `f` (0-based), as (how far it is there 0-1, the hand in the set's
+    space), each over the one before: the prop it holds, then the work it does (the mallet it swings, the rice it
+    turns, the mochi it shapes, the seam it traces)."""
+    who, t, k = c["name"], f / fps, hands.unit(c["figure"])
+    facing = list(layout.facing_vec(c["yaw"]))
+    shoulder = figure.to_world(c["figure"]["joints"][f"shoulder_{side}"], c["at"], c["yaw"])
+    out: list[tuple[float, dict]] = []
+    on = sorted(((hands_on(acts, who, t), prop) for prop, acts in acts_of.items()), reverse=True)
+    on = [(w, prop) for w, prop in on if w > 0][:2]
+    if on:
+        w, prop = on[0] if len(on) == 1 else on[0 if side == "L" else 1]
+        at = prop_at(props[prop], f + 1)
+        centre = [at[0], at[1], at[2] + PROP_CENTRE.get(prop, 0.05)]
+        radius = PROP_SIZE.get(prop, (0.05, 0.1))[1]
+        out.append((_smooth01(w), hands.on_side(shoulder, centre, radius, facing, side, k) if len(on) == 1 else
+                    hands.under(shoulder, centre, 0.03, facing, side, k)))
+    for a in d.actions:
+        pr = props.get(a.get("prop", ""))
+        if a.get("who") != who or pr is None:
+            continue
+        if a["do"] == "strike" and (pr.get("motion") or [{}])[0].get("axis"):
+            m = pr["motion"][f]
+            out.append((1.0, hands.grip(m["at"], m["axis"], facing, side, k)))
+        elif a["do"] == "shape":
+            out.append((1.0, hands.shape(prop_at(pr, f + 1), facing, t, side, k, PROP_SIZE["mochi"][1])))
+        elif a["do"] == "trace" and side == "R":
+            near = _smooth01((t - (float(a.get("at", 0)) - PICK_SECONDS)) / PICK_SECONDS)
+            out.append((near, hands.trace(prop_at(pr, f + 1), float(pr["rot"][2]), hands.trace_share(a, t), facing, k)))
+    turns = [a for a in d.actions if a.get("do") == "turn" and a.get("who") == who and props.get(a.get("prop", ""))]
+    if turns:                                              # between turns the hands wait at the mortar's rim
+        a = next((x for x in turns if t <= float(x["until"])), turns[-1])
+        share = (t - float(a.get("at", 0))) / (float(a["until"]) - float(a.get("at", 0)))
+        base = props[a["prop"]]["at"]
+        out.append((1.0, hands.turn_rice(base, c["at"], share, side, k, PROP_SIZE["rice"][1], 0.067,
+                                         PROP_SIZE["mortar"][1])))
+    return out
+
+
 def arm_motion(props: dict, chars: dict, d, frames: int, fps: int) -> list[str]:
-    """The arms of everyone who holds, takes or gives a prop, frame by frame: each wrist on its side of the prop
-    and each elbow by two-bone IK (figure.reach), blended from the arm at rest by how far the hands are on it
-    (hands_on). Key animation moves the arms with the prop; without them the bowl passed through empty air
-    and the finish hung it from her hand on a stick. Returns who moves their arms. Figures only."""
+    """The arms and hands of everyone who holds, takes, gives or works a prop, frame by frame: each hand where its
+    target is (hand_targets), blended from rest by how far it is on it, and each elbow by two-bone IK
+    (figure.reach). c["arms"] has each side's elbow and wrist, c["hands"] the way the fingers point and the palm
+    faces, and the hand's shape, all in the figure's own space. Key animation moves the arms with the prop;
+    without them the bowl passed through empty air and the finish hung it from her hand on a stick. Returns who
+    moves their arms. Figures only."""
     acts_of: dict[str, list[dict]] = {}
     for pr in props.values():
         if pr.get("held"):
             acts_of[pr["kind"]] = [{**a, "prop": pr["kind"]} for a in pr["held"]]
-    who_moves = sorted({n for acts in acts_of.values() for a in acts for n in (a["who"], a.get("to")) if n} &
-                       {n for n, c in chars.items() if c.get("figure")})
+    busy = {n for acts in acts_of.values() for a in acts for n in (a["who"], a.get("to")) if n}
+    busy |= {a["who"] for a in d.actions if a.get("do") in (*hands.WORK, "strike") and a.get("who")}
+    who_moves = sorted(busy & {n for n, c in chars.items() if c.get("figure")})
     for who in who_moves:
         c = chars[who]
         fig = c["figure"]
-        rest = figure.skeleton(c["height"], float(c["look"].get("age", 30)), c["posture"])["joints"]
+        rest = figure.skeleton(c["height"], float(c["look"].get("age", 30)), c["posture"])
         arms: dict[str, list[list[float]]] = {"L": [], "R": []}
-        for f in range(frames):
-            t = f / fps
-            on = sorted(((hands_on(acts, who, t), prop) for prop, acts in acts_of.items()), reverse=True)
-            on = [(w, prop) for w, prop in on if w > 0][:2]
-            for side, sx in (("L", 1.0), ("R", -1.0)):
-                el0, wr0 = rest[f"elbow_{side}"], rest[f"wrist_{side}"]
-                if not on:
-                    arms[side].append([round(x, 4) for x in (*el0, *wr0)])
-                    continue
-                w, prop = on[0] if len(on) == 1 else on[0 if side == "L" else 1]
-                pr = props[prop]
-                at = prop_at(pr, f + 1)
-                centre = figure.to_local([at[0], at[1], at[2] + PROP_CENTRE.get(prop, 0.05)], c["at"], c["yaw"])
-                gap = (PROP_SIZE.get(prop, (0.05, 0.1))[1] + GRASP_GAP) if len(on) == 1 else 0.0
-                target = [centre[0] + sx * gap, centre[1], centre[2] - (0.0 if len(on) == 1 else 0.03)]
-                k = _smooth01(w)
-                hand = [wr0[i] + k * (target[i] - wr0[i]) for i in range(3)]
-                elbow, wrist = (el0, wr0) if k <= 0 else figure.reach(fig, side, hand)
+        turned: dict[str, dict] = {}
+        for side in ("L", "R"):
+            home, track, pose = hands.at_rest(rest, side), [], "relaxed"
+            el0 = rest["joints"][f"elbow_{side}"]
+            for f in range(frames):
+                wrist, along, palm, moved = home["wrist"], home["along"], home["palm"], 0.0
+                for w, h in hand_targets(props, c, acts_of, d, f, fps, side):
+                    if w <= 0:
+                        continue
+                    wrist = hands.lerp(wrist, figure.to_local(h["wrist"], c["at"], c["yaw"]), w)
+                    along = hands.norm(hands.lerp(along, _turned(h["along"], c["yaw"]), w))
+                    palm = hands.lerp(palm, _turned(h["palm"], c["yaw"]), w)
+                    pose, moved = h["pose"], max(moved, w)
+                along, palm = hands.square(along, palm)
+                elbow, wrist = (el0, wrist) if moved <= 0 else figure.reach(fig, side, wrist)
                 arms[side].append([round(x, 4) for x in (*elbow, *wrist)])
-        c["arms"] = arms
+                track.append([round(x, 4) for x in (*along, *palm)])
+            turned[side] = {"pose": pose, "turn": track}
+        c["arms"], c["hands"] = arms, turned
     return who_moves
 
 
@@ -552,11 +683,11 @@ def camera_entry(cfg: dict, d, the_set: dict, chars: dict, props: dict, pieces: 
     aspect = res[0] / res[1]
     subject = c.subject or (d.characters[0] if d.characters else (d.props[0] if d.props else "vista"))
     yaw = float(the_set.get("front_yaw", 0))
-    fh = None
+    fh = c.frame
     far = None
     if subject == "vista":
         target = list(the_set.get("vista", [0, 20, 3]))
-        loc, target, fh = list(CAMERA_HOME), target, layout.FRAME_HEIGHT.get(c.framing, 7.0)
+        loc, target, fh = list(CAMERA_HOME), target, fh or layout.FRAME_HEIGHT.get(c.framing, 7.0)
         far = True
     elif "+" in subject:
         a, b = (chars.get(x) for x in subject.split("+", 1))
@@ -573,9 +704,11 @@ def camera_entry(cfg: dict, d, the_set: dict, chars: dict, props: dict, pieces: 
         if abs(dy) < 60:                                   # side by side, looking the same way: frame by that
             yaw = a["yaw"] - dy / 2
         span = math.hypot(*v)
-        fh = max(layout.FRAME_HEIGHT.get(c.framing, 0.95), (span + 0.7) / aspect, abs(ha[2] - hb[2]) + 0.6)
+        fh = fh or max(layout.FRAME_HEIGHT.get(c.framing, 0.95), (span + 0.7) / aspect, abs(ha[2] - hb[2]) + 0.6)
         target = [(ha[i] + hb[i]) / 2 for i in range(3)]
-        target[2] = max(ha[2], hb[2]) + 0.2 - fh / 2       # head room above the taller one
+        top = max([ha[2], hb[2]] + [m["at"][2] - 0.05 for pr in props.values() for m in pr.get("motion") or []
+                                    if m.get("axis")])     # head room above the taller one, or a mallet swung
+        target[2] = top + 0.2 - fh / 2
         az, _el = layout.ANGLE.get(c.angle, (0.0, 0.0))
         if az and c.angle in ("three-quarter", "profile"):  # favour the first named: look past the second at them
             side = layout.orbit_vec(yaw, az, 0)
@@ -587,6 +720,10 @@ def camera_entry(cfg: dict, d, the_set: dict, chars: dict, props: dict, pieces: 
         if not me:
             raise ValueError(f"camera.subject {subject!r}: {who} is not in the shot")
         target = hands_point(me) if part == "hands" else head_point(me)
+        held = next((pr for pr in props.values() if part == "hands" and any(
+            a.get("who") == who and a.get("prop") == pr["kind"] for a in d.actions)), None)
+        if held:                                           # the hands and what they work on, where it is
+            target = [held["at"][0], held["at"][1], held["at"][2] + PROP_CENTRE.get(held["kind"], 0.05)]
         yaw = me["yaw"]
     elif subject in chars:
         me = chars[subject]
@@ -598,7 +735,8 @@ def camera_entry(cfg: dict, d, the_set: dict, chars: dict, props: dict, pieces: 
         at = props[subject]["at"]
         target = [at[0], at[1], at[2] + PROP_CENTRE.get(subject, 0.05)]
         if c.framing in ("INSERT", "CU", "ECU"):
-            fh = PROP_FRAME.get(subject, layout.FRAME_HEIGHT[c.framing]) * {"ECU": 0.45, "CU": 0.7}.get(c.framing, 1.0)
+            whole = PROP_FRAME.get(subject, layout.FRAME_HEIGHT[c.framing])
+            fh = fh or whole * {"ECU": 0.45, "CU": 0.7}.get(c.framing, 1.0)
     else:
         piece = next((x for x in pieces if x["kind"] == subject), None)
         if piece is None:                                  # not built in this set yet: frame the place instead
@@ -610,8 +748,12 @@ def camera_entry(cfg: dict, d, the_set: dict, chars: dict, props: dict, pieces: 
         frame_h = fh or layout.FRAME_HEIGHT.get(c.framing, 7.0)
         if c.angle == "low":
             loc = [loc[0], loc[1], 0.45]
+        if c.height is not None:
+            loc = [loc[0], loc[1], float(c.height)]
+        loc = [loc[0] + float(c.side), loc[1], loc[2]]
     else:
-        loc, target, frame_h = layout.place(target, yaw, c.framing, c.angle, c.lens, cfg["sensor_mm"], aspect, fh)
+        loc, target, frame_h = layout.place(target, yaw, c.framing, c.angle, c.lens, cfg["sensor_mm"], aspect, fh,
+                                          orbit=(c.azimuth, c.elevation))
         loc = list(loc)
     keys = layout.keys(loc, target, c.move, c.amount, frames, frame_h, seed_for(d.shot + "cam"))
     focus = c.focus or subject
@@ -646,7 +788,8 @@ def follow_head(cam: dict, c: dict, eye_radius: float = 0.1) -> None:
 
 # ---------------------------------------------------------------- keeping the view clear
 PROP_SIZE = {"mortar": (0.21, 0.37), "rice": (0.0, 0.16), "bowl": (0.03, 0.08), "lantern": (0.0, 0.17),
-             "cushion": (0.04, 0.3), "tray": (0.02, 0.2), "dumplings": (0.1, 0.13), "pampas": (0.5, 0.25)}
+             "cushion": (0.04, 0.3), "tray": (0.02, 0.2), "dumplings": (0.1, 0.13), "pampas": (0.5, 0.25),
+             "mochi": (0.0, 0.05)}
 
 
 def _seg_dist(p, a, b) -> float:
@@ -747,12 +890,15 @@ def build(p, shot_id: str, preview: bool = False, frames_only: tuple[int, int] |
     chars = {c["name"]: c for c in character_entries(p, cfg, d, s.chapter, the_set)}
     props = prop_entries(p, cfg, d, s.chapter, the_set, frames, fps)
     held_motion(props, chars, d, frames, fps)              # props in hands go where the hands go
+    swing_motion(props, chars, d, frames, fps)             # a mallet someone swings goes with her arms
+    work_motion(props, chars, d, frames, fps)
     pieces = piece_entries(the_set, d, frames)
     cam = camera_entry(cfg, d, the_set, chars, props, pieces, frames, res)
     shot_dir = work_dir(p, cfg, shot_id)
     hidden = cheat_props(props, cam, d, chars)
     presented = present_to_camera(props, chars, cam, d, frames, fps)   # a held prop her body would hide
-    arm_motion(props, chars, d, frames, fps)               # arms that hold, take and give it
+    seam_to(props, d, cam["keys"][0]["loc"])
+    arm_motion(props, chars, d, frames, fps)               # arms and hands that hold, take, give and work it
     # eyelines match across cuts: someone on their mark off screen can still be looked at
     seen_by = dict(chars)
     for name, mark in {**the_set.get("marks", {}), **d.marks}.items():

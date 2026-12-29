@@ -43,6 +43,7 @@ from .provider import DEFAULT_ACCELERATOR, NAME, KaggleError, settings
 RELEASE = "finish-tests"
 NOTES = ("AI finish tests, one shot at a time, outside the production ledger (python -m engine finish-test, "
          ".github/workflows/finish-test.yml): each test's inputs, finished clips, side-by-sides and log.")
+REEL = "reel"                  # a test of several shots, painted in one GPU session: ft-reel-<time>
 TILE = (640, 360)              # each picture's size in a side-by-side video
 BACKENDS = ("kaggle", "colab")
 BOTH = "both"                    # the race: Kaggle and Colab at once (start_race, race)
@@ -167,26 +168,41 @@ def build(p: Project, shot_id: str, engines: list[str], controls: list[str], wor
           minutes: int = 120, engine_set: str = "gpu", tweaks: dict | None = None) -> dict:
     """The test's inputs, in work/<test id>: one finish job per engine and guide clip; the archive for
     Kaggle (with the worker) and the one for Colab's runner (which brings its own). tweaks: what tweak()
-    changed for this test, kept in its manifest."""
-    s = p.shot(shot_id)
+    changed for this test, kept in its manifest.
+
+    Several shots ("1-02,1-03") are a reel: one GPU session paints them all, in the order given, so the model is
+    loaded and a GPU asked for once (a load and a VM's start cost more than a short shot's painting). Each shot is
+    still a test of its own, ft-<shot>-<time>, with its own inputs, finishes and summary on the release, so what
+    reads tests (finish-check, sequence-cut) reads a reel's shots as any other's."""
+    ids = [x.strip() for x in shot_id.split(",") if x.strip()]
+    if len(set(ids)) != len(ids) or not ids:
+        raise ValueError(f"give each shot once: {shot_id!r}")
+    shots = [p.shot(x) for x in ids]
     for engine in engines:
         if not steps.finish_config(p, engine):
             raise ValueError(f"no engines.{engine} in the film's config.json")
-    test_id = time.strftime(f"ft-{shot_id}-%Y%m%d-%H%M%S", time.gmtime())
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    test_id = f"ft-{ids[0] if len(ids) == 1 else REEL}-{stamp}"
     specs: list[dict] = []
-    for engine in engines:
-        per_second = float(steps.finish_config(p, engine).get("gpu_seconds_per_output_second", 400))
-        for control in controls:
-            clip = steps.guide_clip(p, shot_id, control)
-            if clip is None:
-                raise FileNotFoundError(f"{shot_id} has no {control} guide: run `cgi render {shot_id} --guides`")
-            spec = steps.finish_spec(p, s, len(specs), clip, engine, control)
-            if spec is None:
-                raise FileNotFoundError(f"{shot_id} has no reference stills to be painted from (style_bible/refs)")
-            spec.update(key=f"{test_id}-{engine}-{control}", est_seconds=per_second * s.seconds, guide=control)
-            specs.append(spec)
+    for s in shots:
+        part = f"ft-{s.id}-{stamp}"
+        n = 0
+        for engine in engines:
+            per_second = float(steps.finish_config(p, engine).get("gpu_seconds_per_output_second", 400))
+            for control in controls:
+                clip = steps.guide_clip(p, s.id, control)
+                if clip is None:
+                    raise FileNotFoundError(f"{s.id} has no {control} guide: run `cgi render {s.id} --guides`")
+                spec = steps.finish_spec(p, s, n, clip, engine, control)
+                if spec is None:
+                    raise FileNotFoundError(f"{s.id} has no reference stills to be painted from (style_bible/refs)")
+                spec.update(key=f"{part}-{engine}-{control}", est_seconds=per_second * s.seconds, guide=control)
+                if len(ids) > 1:
+                    spec["test"] = part
+                specs.append(spec)
+                n += 1
     folder = work / test_id
-    jobs = pack(p, specs, folder, {"batch_id": test_id, "stage": "ai_finish", "chapter": s.chapter,
+    jobs = pack(p, specs, folder, {"batch_id": test_id, "stage": "ai_finish", "chapter": shots[0].chapter,
                                    "backend": NAME, "deadline_seconds": minutes * 60 - 600,
                                    "slow_factor": 100, **({"tweaks": tweaks} if tweaks else {})})
     data = folder / "dataset"
@@ -199,8 +215,44 @@ def build(p: Project, shot_id: str, engines: list[str], controls: list[str], wor
                 c.add(f, arcname=f.name)
     kern, ref = write_kernel(p, folder, test_id, release.url(archive.name), engine_set)
     return {"test_id": test_id, "folder": folder, "archive": archive, "colab_archive": colab_archive,
-            "kernel": kern, "ref": ref, "jobs": jobs, "data": data, "engines": engines, "shot": shot_id,
+            "part_archives": _part_archives(folder, data, jobs),
+            "kernel": kern, "ref": ref, "jobs": jobs, "data": data, "engines": engines, "shot": ",".join(ids),
             "tweaks": tweaks or {}}
+
+
+def parts(jobs: list[dict]) -> dict[str, list[dict]]:
+    """A reel's jobs by the test each belongs to (its shot's own), in order; {} for a test of one shot."""
+    out: dict[str, list[dict]] = {}
+    for j in jobs:
+        if j.get("test"):
+            out.setdefault(j["test"], []).append(j)
+    return out
+
+
+def _part_archives(folder: Path, data: Path, jobs: list[dict]) -> list[Path]:
+    """Each shot of a reel's own inputs (its guides, masks, stills and a manifest of its jobs): what finish-check
+    reads a test by."""
+    whole = json.loads((data / "manifest.json").read_text(encoding="utf-8"))
+    made = []
+    for part, own in parts(jobs).items():
+        m = folder / part / "manifest.json"
+        m.parent.mkdir(parents=True, exist_ok=True)
+        m.write_text(json.dumps({**whole, "batch_id": part, "jobs": own}, ensure_ascii=False), encoding="utf-8")
+        tgz = folder / f"{part}-inputs.tar.gz"
+        with tarfile.open(tgz, "w:gz") as t:
+            t.add(m, arcname="manifest.json")
+            for name in sorted({x for j in own for x in (j.get("control"), j.get("people"), *(j.get("refs") or []))
+                                if x}):
+                t.add(data / name, arcname=name)
+        made.append(tgz)
+    return made
+
+
+def _put_up(release: Release, t: dict) -> None:
+    """The test's inputs onto the release; a reel's shots' own too."""
+    release.ensure(NOTES)
+    for f in (t["archive"], *(t.get("part_archives") or [])):
+        release.upload(f)
 
 
 def _ff(args: list[str]) -> None:
@@ -267,7 +319,7 @@ def summary(p: Project, t: dict, results: dict, statuses: list[str], minutes: fl
     for job in t["jobs"]:
         r = results.get("jobs", {}).get(job["key"]) or {}
         gpu = r.get("gpu_seconds")
-        s_jobs[f"{job['engine']}/{job['guide']}"] = {
+        s_jobs[(f"{job['shot_id']} " if job.get("test") else "") + f"{job['engine']}/{job['guide']}"] = {
             "ok": bool(r.get("ok")), "error": r.get("error"), "gpu_seconds": gpu,
             "gpu_seconds_per_output_second": round(gpu / job["seconds"]) if gpu else None,
             "frames": r.get("frames"), "size": f"{r.get('width')}x{r.get('height')}" if r.get("width") else None}
@@ -373,8 +425,7 @@ def run(p: Project, kgc, release: Release, shot_id: str, engines: list[str], con
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {', '.join(BACKENDS)}")
     t = build(p, shot_id, engines, controls, work, release, minutes, engine_set, tweaks)
-    release.ensure(NOTES)
-    release.upload(t["archive"])
+    _put_up(release, t)
     print(f"{t['test_id']}: {len(t['jobs'])} job(s) on {backend}; inputs at {release.url(t['archive'].name)}",
           flush=True)
     t0 = time.time()
@@ -404,10 +455,13 @@ def load(p: Project, release: Release, test_id: str, work: Path) -> dict:
         except TypeError:                                # Python before 3.11.4
             tar.extractall(data)
     m = json.loads((data / "manifest.json").read_text(encoding="utf-8"))
+    if m.get("batch_id") not in (None, test_id):
+        raise ValueError(f"{test_id} is one shot of a reel ({m.get('batch_id')} is in its manifest)")
     if m.get("tweaks"):            # a tweaked test is laid out and summed up with the settings it ran with
         p.config["engines"] = m["engines"]
     return {"test_id": test_id, "folder": folder, "data": data, "jobs": m["jobs"], "ref": notebook_ref(p),
-            "engines": list(dict.fromkeys(j["engine"] for j in m["jobs"])), "shot": m["jobs"][0]["shot_id"],
+            "engines": list(dict.fromkeys(j["engine"] for j in m["jobs"])),
+            "shot": ",".join(dict.fromkeys(j["shot_id"] for j in m["jobs"])),
             "tweaks": m.get("tweaks") or {}}
 
 
@@ -527,8 +581,7 @@ def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[st
     """Build the test, put its inputs up and push a fresh saved version of its notebook to Kaggle (each new run
     is a new version). (the test, the race's state)."""
     t = build(p, shot_id, engines, controls, work, release, minutes, engine_set, tweaks)
-    release.ensure(NOTES)
-    release.upload(t["archive"])
+    _put_up(release, t)
     started = now()
     state = {"test_id": t["test_id"], "shot": shot_id, "engines": engines, "controls": controls, "status": RACING,
              "started": started, "until": started + hours * 3600, "every_minutes": every,
@@ -1004,8 +1057,7 @@ def start_cpu(p: Project, release: Release, shot_id: str, engines: list[str], co
     """Build the test, put its inputs up, and start its CPU run's state. (the test, the state)"""
     c = cpu_settings(p)
     t = build(p, shot_id, engines, controls, work, release, 300, tweaks=tweaks)
-    release.ensure(NOTES)
-    release.upload(t["archive"])
+    _put_up(release, t)
     started = now()
     state = {"test_id": t["test_id"], "shot": shot_id, "engines": engines, "controls": controls, "status": RUNNING,
              "backend": CPU, "started": started, "until": started + float(c["max_days"]) * 86400,
@@ -1275,18 +1327,52 @@ def _cpu_report(p: Project, t: dict, release: Release, state: dict, now, status:
     return ("done" if status == DONE else status), s
 
 
+def _report_parts(p: Project, t: dict, results: dict, seen: list[str], minutes: float,
+                  backend: str) -> tuple[list[Path], list[str]]:
+    """Each shot of a reel as a test of its own: its finishes, side-by-sides and summary, with its share of the
+    session's units (by its GPU time). (the files made, what went wrong)."""
+    made: list[Path] = []
+    problems: list[str] = []
+    ran = results.get("jobs") or {}
+    whole = sum(float((ran.get(j["key"]) or {}).get("gpu_seconds") or 0) for j in t["jobs"])
+    label = t["test_id"][len(t["batch_id"]):] if t.get("batch_id") else ""       # "-kaggle", "-t4": an fp16 run's
+    for part, jobs in parts(t["jobs"]).items():
+        folder = t["folder"] / f"{part}{label}"
+        folder.mkdir(parents=True, exist_ok=True)
+        tp = {**t, "test_id": f"{part}{label}", "shot": jobs[0]["shot_id"], "jobs": [{**j, "test": None} for j in jobs],
+              "folder": folder, "batch_id": part if label else None}
+        try:
+            made += compare(p, tp, t["folder"] / "out", results)
+        except Exception as e:  # noqa: BLE001 - the other shots' finishes still go up
+            problems.append(f"{part}: side-by-sides: {e}"[:300])
+        mine = sum(float((ran.get(j["key"]) or {}).get("gpu_seconds") or 0) for j in jobs)
+        units = results.get("units_used")
+        share = round(float(units) * mine / whole, 2) if units is not None and whole else None
+        s = {**summary(p, tp, {**results, "units_used": share}, seen, minutes, backend), "reel": t["test_id"]}
+        f = folder / f"{part}{label}-summary.json"
+        f.write_text(json.dumps(s, indent=1))
+        made.append(f)
+    return made, problems
+
+
 def _report(p: Project, t: dict, release: Release, results: dict, seen: list[str], minutes: float,
             backend: str) -> dict:
     """Side-by-sides, middle frames, summary and log, all to the release finish-tests. A side-by-side that
     could not be made, or a file GitHub would not take, goes in the summary's "problems" and the rest goes on:
-    what the run made stays in the job's folder (and the workflow's artifact) either way."""
+    what the run made stays in the job's folder (and the workflow's artifact) either way. A reel's shots are each
+    reported as a test of their own (_report_parts), then the reel as a whole."""
     problems: list[str] = []
-    try:
-        made = compare(p, t, t["folder"] / "out", results)
-    except Exception as e:  # noqa: BLE001 - the summary still says what the run made
-        made = []
-        problems.append(f"side-by-sides: {e}"[:300])
+    made: list[Path] = []
     s = summary(p, t, results, seen, minutes, backend)
+    if parts(t["jobs"]):
+        got, problems = _report_parts(p, t, results, seen, minutes, backend)
+        made += got
+        s["parts"] = list(parts(t["jobs"]))
+    else:
+        try:
+            made += compare(p, t, t["folder"] / "out", results)
+        except Exception as e:  # noqa: BLE001 - the summary still says what the run made
+            problems.append(f"side-by-sides: {e}"[:300])
     s_file = t["folder"] / f"{t['test_id']}-summary.json"
     s_file.write_text(json.dumps(s, indent=1))
     out = t["folder"] / "out"

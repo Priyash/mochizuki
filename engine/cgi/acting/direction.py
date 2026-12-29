@@ -38,7 +38,7 @@ CONTINUITY_RULES = ("axis", "jump", "eyeline", "light", "props", "position")   #
 
 CHARACTER_NAMES = {"tsumugi": "tsumugi", "sayo": "sayo", "akari": "akari", "child": "child", "children": "child"}
 PROP_WORDS = {"mallet": "mallet", "mortar": "mortar", "bowl": "bowl", "lantern": "lantern", "lanterns": "lantern",
-              "rice": "rice", "mochi": "rice", "dumplings": "dumplings", "tray": "tray", "cushion": "cushion",
+              "rice": "rice", "mochi": "mochi", "dumplings": "dumplings", "tray": "tray", "cushion": "cushion",
               "pampas": "pampas", "silver grass": "pampas", "radio": "radio", "hearth": "hearth",
               "jacket": "jacket", "ink line": "ink_line", "screen": "screen", "seed cloth": "seed_cloth"}
 LANDSCAPE = re.compile(r"\b(paddies|paddy|sea|moon|sky|rocket|horizon|village|colony|crater|milky way|terraces|"
@@ -87,6 +87,12 @@ class Camera:
     subject: str = ""            # a character, "a+b" for a two-shot, a prop, or "name:hands"
     focus: str = ""              # what is sharp (default: the subject)
     fstop: float = 2.8
+    # the sheet's own numbers, where a word is not enough:
+    frame: float | None = None       # metres of the subject the frame's height holds (in place of the framing's)
+    azimuth: float | None = None     # degrees round the subject from the way it faces (in place of the angle's)
+    elevation: float | None = None   # degrees above it (in place of the angle's)
+    height: float | None = None      # a view of the place: the camera's height, metres
+    side: float = 0.0                # a view of the place: how far the camera steps to its right, metres
 
 
 @dataclass
@@ -343,5 +349,6 @@ def problems(d: Direction) -> list[str]:
     for prop, why in d.layout.items():
         if not isinstance(why, str) or not why.strip():
             out.append(f"layout.{prop}: say how it is staged instead")
+    from ..staging.hands import problems as work_problems  # noqa: PLC0415
     from .holds import problems as hold_problems  # noqa: PLC0415
-    return out + hold_problems(d)
+    return out + hold_problems(d) + work_problems(d)

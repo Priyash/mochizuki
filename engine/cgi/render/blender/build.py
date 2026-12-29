@@ -223,6 +223,8 @@ def build(plan: dict) -> dict:
             if spec.get("hidden"):                         # cheated out of this shot: kept in the .blend, not rendered
                 for o in [ob, *ob.children_recursive]:
                     o.hide_render = True
+                    o.hide_viewport = True                 # and not seen by the rays of guides.seen: a lantern
+                                                           # taken out of the moon's shot was still named to the finish
     for c in plan["characters"]:
         before = set(bpy.data.objects)
         character.build(kit, c, plan["frames"])

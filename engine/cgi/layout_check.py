@@ -13,19 +13,24 @@ up) because the words had Sayo hand the bowl over and the 3D had it on the floor
     unbuilt  the shot names a prop the 3D has no model for yet (a radio, a seed cloth): the finish paints it from
              words alone. A note: it is modelled, not staged, and does not stop a finish. (What a character
              wears, the jacket, is the who line's and the model sheet's, not a prop.)
+    work     the words have someone's hands do something to a prop (swing the mallet, turn the rice, shape the
+             mochi, trace the seam) and no action of the sheet does it: the hands hang at her sides
+    framed   the shot frames someone's hands and the 3D camera does not see them
     carry    a prop in someone's hands at the end of a shot is in the next shot of the scene with them, and
              no one holds it there (a held prop is still held across the cut, unless put down)
     views    the camera sees a character from a side her model sheet has no view of (a turnaround's back view,
              say): from there, the finish knows her only by words. A note for the owner, whose sheets they
              are; it does not stop a finish.
 
-"hands", "unseen" and "carry" stop a finish test before it spends a unit (the layout is fixed first, in the
-acting sheet). A finding is accepted, not fixed, when the shot's sheet says how the prop is staged instead:
+"hands", "work", "framed", "unseen" and "carry" stop a finish test before it spends a unit (the layout is
+fixed first, in the acting sheet). A finding is accepted, not fixed, when the shot's sheet says how the prop is
+staged instead:
     "layout": {"bowl": "on the table beside her: she only looks at it"}
 """
 from __future__ import annotations
 
 import ast
+import re
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -33,10 +38,18 @@ from pathlib import Path
 from .acting import direction as dirn
 from .acting import holds
 
-KINDS = ("hands", "unseen", "carry", "views", "unbuilt")
-STOPS = ("hands", "unseen", "carry")     # a finish is not worth its units until these are staged
+KINDS = ("hands", "work", "framed", "unseen", "carry", "views", "unbuilt")
+STOPS = ("hands", "work", "framed", "unseen", "carry")     # a finish is not worth its units until these are staged
 SEEN_MIN = 0.0005                        # a prop the camera sees less of than this share is not seen
 ALIASES = {"screen": "shoji"}            # a prop word the 3D builds under another name
+HANDS_MIN = 0.004                        # framed hands that fill less of the frame than this are not shown
+WORK_WORDS = (                           # (what the words say, the action that does it, its prop, the words' prop)
+    (r"\b(?:swings?|swinging)\b", "strike", "mallet", r"(?:mallet|sayo swings|swings,)"),
+    (r"\b(?:turns?|turning|folds?|folding)\s+the\s+(?:rice|mochi)\b", "turn", "rice", ""),
+    (r"\b(?:shapes?|shaping|kneads?|kneading|rolls?|rolling)\b[^.;:]*\b(?:mochi|dumplings?|rice)\b", "shape", "mochi",
+     ""),
+    (r"\b(?:traces?|tracing)\b[^.;:]*\b(?:seam|bowl|crack)\b", "trace", "bowl", ""),
+)
 WORN = ("jacket",)                       # worn, not handled: the who line and the model sheet show it
 
 
@@ -108,6 +121,19 @@ def check_shot(p, shot_id: str, before: str | None = None, seen: dict | None = N
         if prop not in staged and not d.layout.get(prop) and d.characters:
             add("hands", prop, f"the words put the {prop} in someone's hands ({words.strip()[:80]!r}) but no one "
                                f"holds it in the 3D: add a hold or give for it")
+    said = " ; ".join([s.shot] + [b.action for b in d.beats if b.action])
+    for words_rx, do, prop, also in WORK_WORDS:
+        if not d.characters or not (m := re.search(words_rx, said, re.I)) or (also and not re.search(also, said, re.I)):
+            continue
+        if not any(a.get("do") == do and a.get("who") in d.characters for a in d.actions) and not d.layout.get(prop):
+            add("work", prop, f"the words have hands at work on the {prop} ({m.group(0)[:60]!r}) and no one does it in "
+                              f'the 3D: add {{"prop": "{prop}", "do": "{do}", "who": ...}}')
+    if seen and d.camera.subject.endswith(":hands"):
+        who = d.camera.subject.split(":")[0]
+        shown = seen.get("hands") if isinstance(seen.get("hands"), dict) else {}
+        if (shown or {}).get(who, 0.0) < HANDS_MIN:
+            add("framed", who, f"the shot frames {who}'s hands and the 3D camera does not see them: the finish would "
+                               f"paint hands of its own, or none")
     for prop in d.props:
         kind = ALIASES.get(prop, prop)
         if prop in WORN:

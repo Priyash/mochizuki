@@ -6,12 +6,12 @@
       "notes": "Black. Only the mallet's slow beat. The cut to 1-02 lands on a thud."
     },
     "1-02": {
-      "characters": [],
+      "characters": [
+        "sayo"
+      ],
       "props": [
         "mortar",
-        "mallet",
-        "rice",
-        "lantern"
+        "mallet"
       ],
       "camera": {
         "framing": "INSERT",
@@ -25,18 +25,27 @@
         {
           "prop": "mallet",
           "do": "strike",
+          "who": "sayo",
           "at": 1.9
-        },
-        {
-          "prop": "lantern",
-          "do": "sway"
         }
       ],
       "impacts": [
         1.9
       ],
       "timing": "mixed",
-      "notes": "The first image of the film. The mallet hangs, lifts a little more (anticipation), falls on ones and the mortar takes it; hold on the hit for three frames, then it rises slowly on twos."
+      "notes": "The first image of the film. The mallet hangs, lifts a little more (anticipation), falls on ones and the mortar takes it; hold on the hit for three frames, then it rises slowly on twos.",
+      "marks": {
+        "sayo": {
+          "at": [
+            1.08,
+            0.05,
+            0
+          ],
+          "yaw": -90,
+          "posture": "standing"
+        }
+      },
+      "_why_marks": "She stands an arm and a handle back from the mortar to swing the mallet: its head falls in the middle of the rice."
     },
     "1-03": {
       "characters": [
@@ -47,12 +56,22 @@
       },
       "camera": {
         "framing": "INSERT",
-        "subject": "tsumugi:hands",
+        "subject": "rice",
         "angle": "high",
-        "lens": 85
+        "lens": 85,
+        "frame": 0.62,
+        "azimuth": -18,
+        "elevation": 34
       },
       "timing": "mixed",
       "actions": [
+        {
+          "prop": "rice",
+          "do": "turn",
+          "who": "tsumugi",
+          "at": 0.7,
+          "until": 1.75
+        },
         {
           "prop": "mallet",
           "do": "strike",
@@ -92,26 +111,51 @@
         "tsumugi"
       ],
       "camera": {
-        "framing": "MS",
-        "angle": "three-quarter",
+        "framing": "MLS",
+        "angle": "eye",
         "lens": 40,
-        "subject": "sayo+tsumugi"
+        "subject": "sayo+tsumugi",
+        "frame": 1.75
       },
       "actions": [
         {
           "prop": "mallet",
           "do": "strike",
+          "who": "sayo",
           "at": 1.6
         },
         {
           "prop": "mallet",
           "do": "strike",
+          "who": "sayo",
           "at": 3.4
         },
         {
           "prop": "mallet",
           "do": "strike",
+          "who": "sayo",
           "at": 5.2
+        },
+        {
+          "prop": "rice",
+          "do": "turn",
+          "who": "tsumugi",
+          "at": 0.1,
+          "until": 1.05
+        },
+        {
+          "prop": "rice",
+          "do": "turn",
+          "who": "tsumugi",
+          "at": 1.95,
+          "until": 2.95
+        },
+        {
+          "prop": "rice",
+          "do": "turn",
+          "who": "tsumugi",
+          "at": 3.75,
+          "until": 4.75
         }
       ],
       "impacts": [
@@ -160,7 +204,28 @@
           "intensity": 0.85,
           "action": "laughs on the next beat"
         }
-      ]
+      ],
+      "marks": {
+        "sayo": {
+          "at": [
+            1.08,
+            0.05,
+            0
+          ],
+          "yaw": -90,
+          "posture": "standing"
+        }
+      },
+      "_why_marks": "She stands an arm and a handle back from the mortar to swing the mallet: its head falls in the middle of the rice.",
+      "props": [
+        "mortar",
+        "rice",
+        "mallet"
+      ],
+      "posture": {
+        "tsumugi": "kneeling",
+        "sayo": "standing"
+      }
     },
     "1-05": {
       "characters": [
@@ -207,12 +272,67 @@
       "camera": {
         "framing": "WIDE",
         "subject": "vista",
-        "angle": "low",
-        "lens": 28,
+        "angle": "eye",
+        "height": 1.25,
+        "lens": 26,
         "move": "push",
-        "amount": 0.04
+        "amount": 0.04,
+        "side": -0.55
       },
       "notes": "The establishing wide: the porch small against the terraces and the sea. Let it breathe."
+    },
+    "1-09": {
+      "characters": [
+        "sayo"
+      ],
+      "props": [
+        "mochi"
+      ],
+      "camera": {
+        "framing": "MS",
+        "subject": "sayo",
+        "angle": "three-quarter",
+        "lens": 50,
+        "azimuth": 18,
+        "elevation": 6
+      },
+      "marks": {
+        "sayo": {
+          "at": [
+            0.95,
+            -0.15,
+            0
+          ],
+          "yaw": -25,
+          "posture": "kneeling"
+        }
+      },
+      "_why_marks": "She kneels beside the mortar, turned to the porch's open side and the camera: what her hands do is the shot.",
+      "actions": [
+        {
+          "prop": "mochi",
+          "do": "shape",
+          "who": "sayo"
+        }
+      ],
+      "beats": [
+        {
+          "t": 0.0,
+          "who": "sayo",
+          "emotion": "tenderness",
+          "intensity": 0.45,
+          "gaze": "mochi",
+          "action": "rolls a ball of mochi between her palms, unhurried; her hands know the size"
+        },
+        {
+          "t": 2.4,
+          "who": "sayo",
+          "emotion": "tenderness",
+          "intensity": 0.6,
+          "gaze": "mochi",
+          "action": "a small breath of contentment: this one is for the moon"
+        }
+      ]
     },
     "1-10": {
       "characters": [],
@@ -231,7 +351,8 @@
       },
       "props_state": {
         "bowl": {
-          "seams": 1
+          "seams": 1,
+          "rice": 0.8
         }
       },
       "notes": "The bowl and its one gold seam, rim-lit by the lantern. The seam is the film's promise: broken things made better."
@@ -306,7 +427,10 @@
         "lens": 100,
         "fstop": 2.0,
         "move": "push",
-        "amount": 0.04
+        "amount": 0.04,
+        "frame": 0.27,
+        "azimuth": 24,
+        "elevation": 20
       },
       "props": [
         "bowl"
@@ -316,6 +440,13 @@
           "prop": "bowl",
           "do": "hold",
           "who": "tsumugi"
+        },
+        {
+          "prop": "bowl",
+          "do": "trace",
+          "who": "tsumugi",
+          "at": 0.4,
+          "until": 3.2
         }
       ],
       "performance": "capture",
@@ -431,6 +562,22 @@
       },
       "_why_marks": "They stand at the porch's edge and face the moon (yaw 145 points at it), so the camera behind them sees their backs and the moon."
     },
+    "1-15": {
+      "camera": {
+        "framing": "CU",
+        "subject": "moon",
+        "angle": "eye",
+        "lens": 200,
+        "move": "push",
+        "amount": 0.01
+      },
+      "props_state": {
+        "lantern": {
+          "hidden": true
+        }
+      },
+      "notes": "The moon alone in the sky. The rabbit is in its dark patches."
+    },
     "1-16": {
       "characters": [
         "tsumugi"
@@ -479,7 +626,8 @@
         "angle": "three-quarter",
         "lens": 65,
         "move": "push",
-        "amount": 0.03
+        "amount": 0.03,
+        "elevation": 24
       },
       "props_state": {
         "mallet": {

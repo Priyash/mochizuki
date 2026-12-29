@@ -62,11 +62,13 @@ def smooth(t: float) -> float:
 
 
 def place(target, yaw_deg: float, framing: str, angle: str, lens_mm: float, sensor_mm: float = 36.0,
-          aspect: float = 16 / 9, frame_h: float | None = None):
-    """Camera location for a subject at `target` that faces `yaw_deg`. Returns (location, target, frame_h)."""
+          aspect: float = 16 / 9, frame_h: float | None = None, orbit: tuple = (None, None)):
+    """Camera location for a subject at `target` that faces `yaw_deg`. `orbit`: the sheet's own azimuth and
+    elevation in degrees, each in place of the angle's when given. Returns (location, target, frame_h)."""
     fh = frame_h or FRAME_HEIGHT.get(framing, 0.95)
     d = distance_for(fh, lens_mm, sensor_mm, aspect)
     az, el = ANGLE.get(angle, ANGLE["eye"])
+    az, el = az if orbit[0] is None else float(orbit[0]), el if orbit[1] is None else float(orbit[1])
     loc = _add(target, orbit_vec(yaw_deg, az, el), d)
     if loc[2] < FLOOR_CLEARANCE:                      # a low angle never goes through the floor
         loc = (loc[0], loc[1], FLOOR_CLEARANCE)

@@ -267,7 +267,14 @@ def test_mallet_falls_on_ones_and_holds_the_hit(proj):
     lowest = z.index(min(z))
     assert abs(lowest - hit) <= 1 and z[lowest:lowest + 4] == [z[lowest]] * 4     # the hit is held
     assert z[lowest - 3] > z[lowest - 2] > z[lowest - 1] > z[lowest]              # the fall is on ones
-    assert pl["characters"] == [] and pl["cheated_out"] == []
+    assert set(pl["cheated_out"]) <= {"rice"}                                     # in the mortar, unseen from below
+    [sayo] = pl["characters"]                                                     # and her hands are on its handle
+    for side, along in (("R", 0.62), ("L", 0.88)):
+        for f in (0, hit, len(mallet["motion"]) - 1):
+            m = mallet["motion"][f]
+            on = [m["at"][i] + m["axis"][i] * along for i in range(3)]
+            wrist = figure.to_world(sayo["arms"][side][f][3:], sayo["at"], sayo["yaw"])
+            assert math.dist(on, wrist) < 0.12, (side, f)
 
 
 def test_two_shot_frames_both_faces(proj):

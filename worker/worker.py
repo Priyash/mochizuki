@@ -982,8 +982,9 @@ class WanFinish:
                     frames_in = [_image(f) for f in prev[-ov:]] + frames_in[ov:]   # given only as a still to look
                     mask = [keep] * ov + [paint] * (frames - ov)     # at, it painted the shot afresh (a jump)
                 dev = self.pipe._execution_device          # the pipeline moves given embeddings in dtype only
+                said = clip_prompt(job, n)
                 kwargs = {"video": frames_in, "mask": mask, "reference_images": refs or None,
-                          "prompt_embeds": self.embeds[job["prompt"]].to(dev),
+                          "prompt_embeds": self.embeds[said].to(dev),
                           "negative_prompt_embeds": self.embeds[self.negative].to(dev),
                           "height": h, "width": w, "num_frames": frames, "num_inference_steps": steps,
                           "guidance_scale": c.get("guidance_scale", 5.0),
@@ -1023,6 +1024,12 @@ class WanFinish:
             info["step_seconds"] = round(sum(secs) / len(secs), 1) if secs else None
             shutil.rmtree(ck.dir, ignore_errors=True)       # the clip is made: its checkpoint has done its work
         return info
+
+
+def clip_prompt(job: dict, n: int) -> str:
+    """The prompt of clip `n` of a finish: its own (clip_prompts: the acting of its seconds), else the shot's."""
+    own = job.get("clip_prompts") or []
+    return own[n] if n < len(own) else job["prompt"]
 
 
 def _image(arr):
@@ -1329,7 +1336,8 @@ def _upscale(cfg: dict, dtype: str, jobs: list[dict], engines: dict):
 
 def _finish(cfg: dict, dtype: str, jobs: list[dict], engines: dict):
     negative = cfg.get("negative_prompt") or engines.get("negative_prompt", "")
-    return WanFinish(cfg, dtype, [j["prompt"] for j in jobs], negative)
+    said = [x for j in jobs for x in (j["prompt"], *(j.get("clip_prompts") or []))]
+    return WanFinish(cfg, dtype, list(dict.fromkeys(said)), negative)
 
 
 GENERATORS = {"refs": (_refs, StubImage), "keyframe": (_keyframe, StubImage), "video": (_video, StubVideo),

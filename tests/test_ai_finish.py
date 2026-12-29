@@ -245,7 +245,7 @@ def test_a_finish_is_painted_from_everyone_in_its_render(tmp_path):
     assert [r.stem for r in proj.refs_for(hands, limit=9)] == ["style"]       # the words name no one
     assert steps.finish_cast(proj, hands) == ["tsumugi"]                       # her hands, in her sleeves
     cfg = steps.finish_config(proj)
-    assert [r.name.split(".")[0] for r in steps.finish_refs(proj, hands, cfg)] == ["tsumugi_ch1"] * 2  # + her face
+    assert [r.name.split(".")[0] for r in steps.finish_refs(proj, hands, cfg)] == ["tsumugi_ch1"]   # no face: hands
     s = proj.shot("1-11")                                     # "Two-shot: Sayo hands her the bowl"
     assert steps.finish_cast(proj, s) == ["sayo", "tsumugi"]
     assert [r.name.split(".")[0] for r in steps.finish_refs(proj, s, cfg)] == ["sayo", "tsumugi_ch1"]
@@ -277,8 +277,9 @@ def test_a_sheet_gives_the_close_up_its_moment_asks_for(tmp_path):
     sheet = proj.ref_path("tsumugi_ch1")
     laugh = steps.finish_refs(proj, proj.shot("1-05"), cfg)       # "CU Tsumugi laughing, flour on her nose"
     assert laugh == [steps.crop_ref(proj, sheet, box["front"]), steps.crop_ref(proj, sheet, flour)]
-    seam = steps.finish_refs(proj, proj.shot("1-12"), cfg)        # "CU Tsumugi traces the gold seam": no mood
-    assert seam == [steps.crop_ref(proj, sheet, box["front"]), steps.crop_ref(proj, sheet, box["face"])]
+    seam = steps.finish_refs(proj, proj.shot("1-12"), cfg)        # "CU Tsumugi traces the gold seam": her hands and
+    assert seam == [steps.crop_ref(proj, sheet, box["front"]),    # the bowl they hold, and no close-up of her face
+                    steps.crop_ref(proj, proj.ref_path("bowl_ch1"), cfg["crops"]["bowl_ch1"])]
     two = steps.finish_refs(proj, proj.shot("1-04"), cfg)         # a two-shot: both whole figures
     assert [r.name.split(".")[0] for r in two] == ["sayo", "tsumugi_ch1"]
 
@@ -343,15 +344,17 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.33, "sea": 0.33, "floor": 0.08, "sayo": 0.08,
                                                        "mortar": 0.04, "eaves": 0.04, "lantern": 0.005}))
     frame = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo")]).splitlines()[4]
-    assert frame == ("In the frame: the sky, the sea, the wooden porch boards, a stone mortar, "
-                     "the eaves and corner posts of the open porch, a paper lantern.")   # the set's own floor: wood
+    assert frame == ("In the frame: the sky, the sea, the wooden porch boards, a plain rough grey granite mortar, "
+                     "bare undecorated stone, the eaves and corner posts of the open porch, "
+                     "a paper lantern.")                                      # the set's own floor: wood
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.3, "sea": 0.2, "terraces": 0.1, "ridges": 0.01,
                                                        "village": 0.02, "pines": 0.03, "sayo": 0.08}))
     land = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo")]).splitlines()[4]
     assert land == ("In the frame: the sky, the sea, small terraced rice paddies of the Noto coast stepping down "
                     "the hillside to the sea, harvested to stubble, earth banks along their curving edges, the far "
                     "mountain range across the bay, layer behind layer, old Noto farmhouses down the slope, glazed "
-                    "black tile roofs, a few windows lit warm, gnarled Japanese black pines.")   # the place, as built
+                    "black tile roofs, a few windows lit warm, Japanese black pines, dark green clouds of "
+                    "spiky needles on crooked dark trunks.")   # the place, as built
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.4, "sayo": 0.1, "tsumugi": 0.05,
                                                        "facing": {"sayo": "side", "tsumugi": "back"}}))
     both = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo"), proj.ref_path("tsumugi_ch1")])
