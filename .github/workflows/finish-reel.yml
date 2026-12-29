@@ -116,6 +116,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
+      fail-fast: false                                # the other shots' renders are kept for the next try
       matrix:
         shot: ${{ fromJSON(needs.voices.outputs.shots) }}
     steps:
