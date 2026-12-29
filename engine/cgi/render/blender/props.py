@@ -196,9 +196,36 @@ def cushion(kit: Kit, **_):
     return box("cushion", (0.55, 0.55, 0.08), [kit.mat("indigo")], bevel=0.025)
 
 
-def tray(kit: Kit, **_):
-    ob = box("tray", (0.36, 0.26, 0.022), [kit.mat("lacquer")], bevel=0.006)
+def tray(kit: Kit, dishes: int = 0, legs: float = 0.0, **_):
+    """A lacquer tray, or with `legs` (metres) an ozen, the low legged tray a meal is served on; with `dishes`, a meal
+    set on it: rice, grilled fish, soup, pickles (hands.DISHES)."""
+    ob = box("tray", (0.38, 0.28, 0.022), [kit.mat("lacquer")], bevel=0.006)
     ob.location.z = 0.011
+    for sx in (-1, 1) if legs > 0 else ():
+        leg = box("tray.leg", (0.02, 0.24, legs), [kit.mat("lacquer")], bevel=0.004)
+        leg.location = (sx * 0.15, 0, -0.011 - legs / 2)
+        leg.parent = ob
+    cup = [(0.0, 0.0), (0.02, 0.0), (0.024, 0.006), (0.042, 0.026), (0.047, 0.045), (0.043, 0.045), (0.036, 0.024),
+           (0.0, 0.012)]
+    flat = [(0.0, 0.0), (0.035, 0.0), (0.058, 0.012), (0.056, 0.015), (0.034, 0.006), (0.0, 0.005)]
+    fill = {0: ("rice", 0.034, 0.02), 2: ("ash", 0.036, 0.004)}
+    for i, (x, y) in enumerate(((-0.11, 0.055), (0.0, -0.055), (0.115, 0.06), (0.11, -0.065))[:max(0, dishes)]):
+        dish = lathe(f"tray.dish{i}", flat if i in (1, 3) else cup, [kit.mat("lacquer" if i == 2 else "plaster")],
+                     steps=28)
+        dish.location = (x, y, 0.011)
+        dish.scale = (1.35, 0.8, 1.0) if i == 1 else (0.62, 0.62, 1.0) if i == 3 else (1.0, 1.0, 1.0)
+        dish.parent = ob
+        if i in fill:
+            mat, r, h = fill[i]
+            top = sphere(f"tray.food{i}", r, [kit.mat(mat)], scale=(1, 1, h / r), segments=16)
+            top.location = (x, y, 0.011 + 0.034)
+        elif i == 1:                                      # a small grilled fish
+            top = sphere("tray.food1", 0.055, [kit.mat("stem")], scale=(1.0, 0.28, 0.2), segments=16)
+            top.location = (x, y, 0.011 + 0.018)
+        else:
+            top = sphere("tray.food3", 0.014, [kit.mat("lacquer")], segments=12)
+            top.location = (x, y, 0.011 + 0.018)
+        top.parent = ob
     return ob
 
 
@@ -387,7 +414,7 @@ def hasa(kit: Kit, length: float = 6.0, height: float = 2.6, tiers: int = 5, see
     return rack
 
 
-def farmhouse(kit: Kit, size=(9.0, 6.0, 3.2), lit: int = 1, seed: int = 1, **_):
+def farmhouse(kit: Kit, size=(9.0, 6.0, 3.2), lit: int = 1, seed: int = 1, snow: bool = False, **_):
     """A Noto farmhouse down the slope: dark timber walls under a steep hipped roof of glazed black tiles, `lit`
     of its windows warm. Its origin is the middle of its floor; its front faces -Y (the camera)."""
     rng = random.Random(seed)
@@ -403,7 +430,7 @@ def farmhouse(kit: Kit, size=(9.0, 6.0, 3.2), lit: int = 1, seed: int = 1, **_):
     for face in ((v[0], v[1], v[5], v[4]), (v[2], v[3], v[4], v[5]), (v[3], v[0], v[4]), (v[1], v[2], v[5]),
                  (v[0], v[3], v[2], v[1])):
         rb.faces.new(face)
-    roof = _obj("village.roof", rb, [kit.mat("roof_tile")], smooth=False)
+    roof = _obj("village.roof", rb, [kit.mat("snow" if snow else "roof_tile")], smooth=False)
     roof.parent = body
     for i in range(max(0, lit)):
         win = box(f"village.window{i}", (0.9, 0.04, 0.7), [kit.mat("window", emission=2.4)])
@@ -413,7 +440,8 @@ def farmhouse(kit: Kit, size=(9.0, 6.0, 3.2), lit: int = 1, seed: int = 1, **_):
     return body
 
 
-def pine(kit: Kit, height: float = 7.0, lean: float = 14.0, pads: int = 7, seed: int = 1, **_):
+def pine(kit: Kit, height: float = 7.0, lean: float = 14.0, pads: int = 7, seed: int = 1, snow: bool = False,
+         **_):
     """A Japanese black pine of the coast: a trunk that leans and bends away from the sea wind, and spiky clouds
     of needles, made of small tufts, at the ends of its branches."""
     rng = random.Random(seed)
@@ -445,6 +473,15 @@ def pine(kit: Kit, height: float = 7.0, lean: float = 14.0, pads: int = 7, seed:
                 bmesh.ops.create_cone(needles, cap_ends=True, cap_tris=True, segments=4, radius1=size * 0.3,
                                       radius2=0.0, depth=size * 1.5, matrix=Matrix.Translation(c + out * size * 0.6)
                                       @ Vector((0, 0, 1)).rotation_difference(out).to_matrix().to_4x4())
+    if snow:
+        lying = bmesh.new()                          # snow lying on each cloud of needles
+        for at in tips:
+            r = height * 0.11
+            m = Matrix.Translation(at + Vector((0, 0, r * 0.55))) @ Matrix.Diagonal((r * 1.5, r * 1.1, r * 0.32, 1))
+            bmesh.ops.create_icosphere(lying, subdivisions=2, radius=1.0, matrix=m)
+        cap = _obj("pines.snow", lying, [kit.mat("snow")])
+        cap.parent = trunk
+        cap["no_ink"] = True
     crown = _obj("pines.needles", needles, [kit.mat("pine")], smooth=False)
     crown.parent = trunk
     crown["no_ink"] = True                            # an ink line round every needle would be one dark smear

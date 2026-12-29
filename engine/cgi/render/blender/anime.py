@@ -468,7 +468,16 @@ def figure(kit: props.Kit, c: dict, frames: int):
     ]
     lr = [r(0.36, 0.28), r(0.2), r(0.16), r(0.125), r(0.2), r(0.16), r(0.125)] if kid else \
         [r(0.42, 0.31), r(0.23), r(0.17), r(0.13), r(0.23), r(0.17), r(0.13)]
-    skin_body(f"{name}.trousers", legs, [(0, 1), (1, 2), (2, 3), (0, 4), (4, 5), (5, 6)], lr, trousers, root)
+    if lk.get("robe") and fig["posture"] in ("standing", "walking"):     # a formal kimono: one straight fall of cloth
+        floor_z = j["ankle_L"].z + 0.05 * H
+        skirt = props.lathe(f"{name}.robe", [(0.0, floor_z), (0.50 * H, floor_z), (0.52 * H, floor_z + 0.1 * H),
+                                             (0.56 * H, j["knee_L"].z), (0.58 * H, j["pelvis"].z - 0.1 * H),
+                                             (radii[2][0], j["waist"].z)], [trousers], steps=40)
+        skirt.scale = (1.0, 0.74, 1.0)
+        skirt.location.y = -0.04 * H
+        skirt.parent = root
+    else:
+        skin_body(f"{name}.trousers", legs, [(0, 1), (1, 2), (2, 3), (0, 4), (4, 5), (5, 6)], lr, trousers, root)
     if lk.get("apron") and fig["posture"] in ("standing", "walking"):   # a work apron, waist to knees
         top_z = j["waist"].z - 0.02 * H
         knee_z = (j["knee_L"].z + j["knee_R"].z) / 2

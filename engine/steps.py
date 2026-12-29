@@ -604,6 +604,7 @@ def hands_line(p: Project, s: Shot, seen: dict, shown: set[str]) -> str:
 WORKING = {      # what hands do to a prop (staging/hands.py), as the finish is told it
     "strike": "{who} swings {thing} with both hands round its handle.",
     "turn": "{who}'s two bare hands fold {thing} over, fingers under its edge.",
+    "present": "{who}'s open hand offers each dish of {thing} in turn, palm up.",
     "shape": "{who}'s two bare hands roll {thing} between the palms.",
     "trace": "The tip of {who}'s index finger moves along the gold seam of {thing}, held in the other hand.",
 }

@@ -332,6 +332,9 @@ def build(kit: props.Kit, c: dict, frames: int):
     if c.get("procedural") == "lantern" or not c.get("model") or root.type != "ARMATURE":
         root.location = c["at"]
         root.rotation_euler = (0, 0, math.radians(c["yaw"]))
+        for f, at in enumerate((c.get("walk") or [])[:frames]):       # someone walking through the shot
+            root.location = at
+            root.keyframe_insert("location", frame=f + 1)
     return root
 
 

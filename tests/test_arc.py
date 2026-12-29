@@ -73,7 +73,11 @@ def test_the_films_arc_and_the_chapter_report(proj):
 
 def test_drafted_shots_take_their_feeling_from_the_arc(proj):
     _write_arc(proj, {"fill_drafts": True, "chapters": {"1": {"points": [[0.0, -0.6, -0.4], [1.0, -0.6, -0.4]]}}})
-    filled = dirn.direction_for(proj, "1-22")            # a draft: "CU Sayo's hands present each dish"
+    acting = proj.style_bible / "acting.json"
+    data = json.loads(acting.read_text(encoding="utf-8"))
+    data["shots"].pop("1-22")
+    acting.write_text(json.dumps(data), encoding="utf-8")
+    filled = dirn.direction_for(proj, "1-22")            # a draft now: "CU Sayo's hands present each dish"
     assert [(b.emotion, b.intensity) for b in filled.beats] == [arc.suggest(-0.6, -0.4)]
     sheet = dirn.direction_for(proj, "1-11")                                       # hand-written: never changed
     assert [b.emotion for b in sheet.beats] == [b["emotion"] for b in dirn.load_acting(proj)["1-11"]["beats"]]

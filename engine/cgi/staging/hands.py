@@ -26,7 +26,7 @@ SIZE = {"child": 1.0, "adult": 1.15, "old": 1.1}          # a hand's unit, as a 
 PALM = 0.25            # the palm's length, in hand units; its middle is half of this from the wrist
 FINGERS = {            # each finger's place across the palm (towards the thumb is +), and its length
     "index": (0.075, 0.215), "middle": (0.025, 0.235), "ring": (-0.026, 0.215), "little": (-0.074, 0.17)}
-POSES: dict[str, dict] = {              # how far each joint bends towards the palm, in degrees: (knuckle, middle, tip)
+POSES: dict[str, dict] = {   # how far each joint bends towards the palm, in degrees: (knuckle, middle, tip)
     "relaxed": {"index": (12, 18, 10), "middle": (16, 22, 12), "ring": (20, 26, 14), "little": (24, 28, 16),
                 "thumb": "open"},
     "cup": {"index": (20, 26, 14), "middle": (22, 28, 15), "ring": (24, 30, 16), "little": (28, 32, 18),
@@ -37,7 +37,7 @@ POSES: dict[str, dict] = {              # how far each joint bends towards the p
     "point": {"index": (6, 8, 5), "middle": (68, 88, 48), "ring": (72, 88, 48), "little": (72, 86, 46),
               "thumb": "across"},
 }
-WORK = ("turn", "shape", "trace")                          # actions of the hands on a prop, besides hold and give
+WORK = ("turn", "shape", "trace", "present")               # actions of the hands on a prop, besides hold and give
 
 Vec = list  # [x, y, z]
 
@@ -270,6 +270,43 @@ def trace(bowl_at, turn_deg: float, u: float, facing, k: float) -> dict:
     return {"wrist": wrist_for(add(tip, out, 0.004), local, along, n), "along": along, "palm": n, "pose": "point"}
 
 
+DISHES = ((-0.11, 0.055), (0.0, -0.055), (0.115, 0.06), (0.11, -0.065))     # where each dish stands on the tray
+                                                                          # (props.tray): rice, fish, soup, pickles
+
+
+def present(tray_at, turn_deg: float, facing, share: float, k: float) -> dict:
+    """The right hand offering one dish after another: open, palm up, resting over each and moving on to the next."""
+    n = len(DISHES)
+    x = max(0.0, min(0.999, share)) * n
+    i, t = int(x), smooth((x - int(x) - 0.65) / 0.35)      # two thirds of each dish's time still, then on
+    a = math.radians(turn_deg)
+    spots = [[tray_at[0] + math.cos(a) * u - math.sin(a) * v, tray_at[1] + math.sin(a) * u + math.cos(a) * v,
+              tray_at[2] + 0.13] for u, v in DISHES]
+    point = add(lerp(spots[i], spots[min(i + 1, n - 1)], t), facing, -0.06)    # short of it: the hand shows, not covers
+    point[2] += 0.02 * math.sin(math.pi * t)
+    along, n_ = square(add(add(facing, inward(facing, "R"), 0.35), [0.0, 0.0, -0.18]), [0.0, 0.0, 1.0])
+    return {"wrist": palm_on(point, along, n_, k, 0.035), "along": along, "palm": n_, "pose": "flat"}
+
+
+HUNG = {"lantern": 0.60}           # a prop carried by the cord it hangs from: the hand this far above its middle
+CARRY = (0.34, 0.17, 0.62)         # where that hand is: ahead, to the right, up as a share of her height
+
+
+def carry_spot(prop: str, at, facing, height: float) -> Vec:
+    """Where a prop hangs from the right hand of someone carrying it by its cord."""
+    k = height / 1.45
+    right = inward(facing, "L")
+    p = add(add(at, facing, CARRY[0] * k), right, CARRY[1] * k)
+    return [p[0], p[1], at[2] + CARRY[2] * height - HUNG[prop]]
+
+
+def carry(prop: str, prop_at, facing, k: float) -> dict:
+    """The right hand closed round the cord."""
+    along, n = square(add(facing, [0.0, 0.0, -0.25]), inward(facing, "R"))
+    return {"wrist": wrist_for(add(prop_at, [0.0, 0.0, HUNG[prop]]), [0.0, 0.06 * k, 0.24 * k], along, n),
+            "along": along, "palm": n, "pose": "grip"}
+
+
 def trace_share(action: dict, t: float) -> float:
     """How far along the seam the finger is at `t` seconds, 0 (the foot) to 1 (the rim): slowly, and slower where
     the seam turns, halfway up."""
@@ -289,6 +326,7 @@ def problems(d) -> list[str]:
             continue
         if a.get("who") not in d.characters:
             out.append(f"{name}: {a.get('who')!r} is not in the shot {d.characters}")
-        if do in ("turn", "trace") and not 0 <= float(a.get("at", 0)) < float(a.get("until", -1)) <= d.seconds:
+        timed = do in ("turn", "trace", "present")
+        if timed and not 0 <= float(a.get("at", 0)) < float(a.get("until", -1)) <= d.seconds:
             out.append(f"{name}: needs 0 <= at < until <= {d.seconds}")
     return out
