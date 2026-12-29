@@ -203,3 +203,15 @@ def test_an_arm_eases_to_a_bowl_held_out_to_it_and_never_snaps(tmp_path):
             arm = c["arms"][side]
             step = max(math.dist(a[3:], b[3:]) for a, b in zip(arm, arm[1:]))
             assert step < 0.09, (c["name"], side, step)                       # metres a frame: a mallet's fall, no more
+
+
+def test_a_second_kaggle_session_has_a_notebook_of_its_own(tmp_path, monkeypatch):
+    from engine.providers.kaggle import finish_test as ft
+    proj = copy_project(tmp_path)
+    monkeypatch.delenv("FINISH_NOTEBOOK", raising=False)
+    first = ft.notebook_ref(proj)
+    monkeypatch.setenv("FINISH_NOTEBOOK", "b")
+    assert ft.notebook_ref(proj) == f"{first}-b"
+    monkeypatch.setenv("FINISH_NOTEBOOK", "b/../x")
+    with pytest.raises(ValueError, match="letters"):
+        ft.notebook_ref(proj)
