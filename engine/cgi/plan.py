@@ -557,6 +557,9 @@ HANDOFF = 0.15           # of a give's time: the taker's hands are on the prop t
                          # giver's leave this long after: for a moment both hold it, as a hand-over goes
 
 
+REACH_AHEAD = 0.4        # seconds before a give begins that the taker's hands set out
+
+
 def _smooth01(x: float) -> float:
     x = max(0.0, min(1.0, x))
     return x * x * (3 - 2 * x)
@@ -577,7 +580,8 @@ def hands_on(acts: list[dict], who: str, t: float) -> float:
                 w = 1.0 if t < mid + HANDOFF * span else 1.0 - _smooth01((t - mid - HANDOFF * span)
                                                                           / max(1e-6, t1 - mid - HANDOFF * span))
             elif a["to"] == who:
-                w = _smooth01((t - t0) / max(1e-6, mid - HANDOFF * span - t0)) if t < mid else 1.0
+                began = t0 - REACH_AHEAD                   # she reaches as it is held out to her, not after
+                w = _smooth01((t - began) / max(1e-6, mid - HANDOFF * span - began)) if t < mid else 1.0
     return w
 
 
@@ -601,7 +605,7 @@ def hand_targets(props: dict, c: dict, acts_of: dict, d, f: int, fps: int, side:
         at = prop_at(props[prop], f + 1)
         centre = [at[0], at[1], at[2] + PROP_CENTRE.get(prop, 0.05)]
         radius = PROP_SIZE.get(prop, (0.05, 0.1))[1]
-        out.append((_smooth01(w), hands.on_side(shoulder, centre, radius, facing, side, k) if len(on) == 1 else
+        out.append((w, hands.on_side(shoulder, centre, radius, facing, side, k) if len(on) == 1 else
                     hands.under(shoulder, centre, 0.03, facing, side, k)))
     for a in d.actions:
         pr = props.get(a.get("prop", ""))
@@ -653,7 +657,10 @@ def arm_motion(props: dict, chars: dict, d, frames: int, fps: int) -> list[str]:
                 for w, h in hand_targets(props, c, acts_of, d, f, fps, side):
                     if w <= 0:
                         continue
-                    wrist = hands.lerp(wrist, figure.to_local(h["wrist"], c["at"], c["yaw"]), w)
+                    # as far towards it as the arm goes, then eased there: eased towards a bowl still in someone
+                    # else's hands, out of reach, the arm was straight a third of the way in: it snapped out
+                    _, there = figure.reach(fig, side, figure.to_local(h["wrist"], c["at"], c["yaw"]))
+                    wrist = hands.lerp(wrist, there, w)
                     along = hands.norm(hands.lerp(along, _turned(h["along"], c["yaw"]), w))
                     palm = hands.lerp(palm, _turned(h["palm"], c["yaw"]), w)
                     pose, moved = h["pose"], max(moved, w)

@@ -193,3 +193,13 @@ def test_a_reels_shots_are_judged_by_the_pace_of_the_ones_before_not_by_a_t4s_es
                                                         "engines": {}, "jobs": jobs}))
     r = w.run(tmp_path / "manifest.json", tmp_path, tmp_path / "out", "gpu", "b")
     assert [k for k, v in r["jobs"].items() if v["ok"]] == ["j0", "j1", "j2", "j4"]   # the 7 s one would not fit
+
+
+def test_an_arm_eases_to_a_bowl_held_out_to_it_and_never_snaps(tmp_path):
+    proj = copy_project(tmp_path, scenes=True)
+    pl = planner.build(proj, "1-11", size=(320, 180))
+    for c in pl["characters"]:
+        for side in SIDES:
+            arm = c["arms"][side]
+            step = max(math.dist(a[3:], b[3:]) for a, b in zip(arm, arm[1:]))
+            assert step < 0.09, (c["name"], side, step)                       # metres a frame: a mallet's fall, no more
