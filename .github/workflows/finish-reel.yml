@@ -44,6 +44,9 @@ on:
       tweaks:
         description: "This reel only, its engine's settings changed: KEY=VALUE; KEY=VALUE (as finish-test)"
         default: ""
+      session:
+        description: "kaggle: a second session beside a running one gets a notebook of its own, named here (b)"
+        default: ""
       sequence:
         description: "Then cut these shots into a sequence (1-01..1-17)"
         default: ""
@@ -169,7 +172,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     concurrency:                                      # one Colab run at a time, as finish-test's
-      group: ${{ inputs.backend == 'both' && 'colab-runner' || 'finish-test-kaggle' }}
+      group: ${{ inputs.backend == 'both' && 'colab-runner' || format('finish-test-kaggle{0}', inputs.session) }}
       cancel-in-progress: false
     steps:
       - run: echo "RACE_JOB_DEADLINE=$(( $(date +%s) + 330 * 60 ))" >> "$GITHUB_ENV"
@@ -212,6 +215,7 @@ jobs:
           COLAB_AUTH: adc
           COLAB_CLI_REQUEST_TIMEOUT: "600"
           COLAB_CLI_ASSIGN_RETRIES: "1"
+          FINISH_NOTEBOOK: ${{ inputs.session }}
           TWEAKS: ${{ inputs.tweaks }}
         run: |
           args=()
