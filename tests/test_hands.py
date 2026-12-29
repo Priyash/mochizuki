@@ -203,3 +203,48 @@ def test_an_arm_eases_to_a_bowl_held_out_to_it_and_never_snaps(tmp_path):
             arm = c["arms"][side]
             step = max(math.dist(a[3:], b[3:]) for a, b in zip(arm, arm[1:]))
             assert step < 0.09, (c["name"], side, step)                       # metres a frame: a mallet's fall, no more
+
+
+def test_a_second_kaggle_session_has_a_notebook_of_its_own(tmp_path, monkeypatch):
+    from engine.providers.kaggle import finish_test as ft
+    proj = copy_project(tmp_path)
+    monkeypatch.delenv("FINISH_NOTEBOOK", raising=False)
+    first = ft.notebook_ref(proj)
+    monkeypatch.setenv("FINISH_NOTEBOOK", "b")
+    assert ft.notebook_ref(proj) == f"{first}-b"
+    monkeypatch.setenv("FINISH_NOTEBOOK", "b/../x")
+    with pytest.raises(ValueError, match="letters"):
+        ft.notebook_ref(proj)
+
+
+def test_sayo_walks_in_with_the_lantern_hanging_from_her_hand(tmp_path):
+    proj = copy_project(tmp_path, scenes=True)
+    pl = planner.build(proj, "1-19", size=(320, 180))
+    [sayo] = pl["characters"]
+    lantern = next(x for x in pl["props"] if x["kind"] == "lantern")
+    walk = sayo["walk"]
+    assert math.dist(walk[0][:2], walk[-1][:2]) > 2 and sayo["look"]["robe"]              # formal dress, on her way in
+    from engine.cgi.staging import figure
+    for f in (0, 60, len(walk) - 1):                                          # the hand on the cord, the lamp under it
+        hand = figure.to_world(sayo["arms"]["R"][f][3:], walk[f], sayo["yaw"])
+        at = lantern["motion"][f]["at"]
+        assert math.dist(hand[:2], at[:2]) < 0.09 and 0.5 < hand[2] - at[2] < 0.7 and at[2] > 0.18, f
+    assert sayo["hands"]["R"]["pose"] == "grip" and sayo["hands"]["L"]["pose"] == "relaxed"
+
+
+def test_an_open_hand_goes_from_dish_to_dish(tmp_path):
+    proj = copy_project(tmp_path, scenes=True)
+    pl = planner.build(proj, "1-22", size=(320, 180))
+    [sayo] = pl["characters"]
+    tray = next(x for x in pl["props"] if x["kind"] == "tray")
+    assert tray["dishes"] == len(hands.DISHES) and sayo["posture"] == "kneeling"
+    k = hands.unit(sayo["figure"])
+    for i, (u, v) in enumerate(hands.DISHES):
+        f = round((0.4 + 5.4 * (i + 0.3) / len(hands.DISHES)) * pl["fps"])
+        turn = sayo["hands"]["R"]["turn"][f]
+        from engine.cgi.staging import figure
+        palm = figure.to_world(hands.place([0, 0.035 * k, 0.62 * hands.PALM * k], sayo["arms"]["R"][f][3:], turn[:3],
+                                           turn[3:]), sayo["at"], sayo["yaw"])
+        dish = [tray["at"][0] + u, tray["at"][1] + v]
+        assert math.dist(palm[:2], dish) < 0.12 and 0.05 < palm[2] - tray["at"][2] < 0.2, (i, palm, dish)
+        assert turn[5] > 0.85                                                  # palm up

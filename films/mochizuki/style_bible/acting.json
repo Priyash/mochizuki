@@ -413,7 +413,16 @@
           "gaze": "sayo",
           "action": "looks up: a small, unsure smile"
         }
-      ]
+      ],
+      "props_state": {
+        "bowl": {
+          "seams": 1,
+          "rice": 0.8
+        }
+      },
+      "continuity": {
+        "props": "Between the two shots she has lifted the filled bowl from the boards: 1-10 ends on the full bowl, this one begins with it in her hands."
+      }
     },
     "1-12": {
       "characters": [
@@ -428,7 +437,7 @@
         "move": "push",
         "amount": 0.04,
         "frame": 0.27,
-        "azimuth": 24,
+        "azimuth": -8,
         "elevation": 20
       },
       "props": [
@@ -474,7 +483,13 @@
           "intensity": 0.5,
           "action": "stops at the rim"
         }
-      ]
+      ],
+      "props_state": {
+        "bowl": {
+          "seams": 1,
+          "rice": 0.8
+        }
+      }
     },
     "1-13": {
       "camera": {
@@ -610,6 +625,9 @@
           "yaw": 145,
           "posture": "standing"
         }
+      },
+      "continuity": {
+        "axis": "The moon fills the frame between them (1-15): the cut goes through it, from her back to her eyes."
       }
     },
     "1-17": {
@@ -644,6 +662,23 @@
       },
       "notes": "The mallet at rest in the mortar, moonlight only. The last quiet before the snow."
     },
+    "1-18": {
+      "camera": {
+        "framing": "WIDE",
+        "subject": "vista",
+        "angle": "eye",
+        "height": 2.6,
+        "lens": 28,
+        "move": "push",
+        "amount": 0.03
+      },
+      "props_state": {
+        "lantern": {
+          "hidden": true
+        }
+      },
+      "notes": "Silence, white and blue. Nobody. The place she knows, changed overnight."
+    },
     "1-19": {
       "characters": [
         "sayo"
@@ -655,8 +690,10 @@
         "framing": "MLS",
         "angle": "eye",
         "lens": 35,
-        "move": "pan",
-        "amount": 20
+        "frame": 2.3,
+        "azimuth": 14,
+        "elevation": 5,
+        "move": "static"
       },
       "beats": [
         {
@@ -668,7 +705,198 @@
           "gaze": "down",
           "action": "slow, deliberate steps: a ritual, not a walk"
         }
+      ],
+      "marks": {
+        "sayo": {
+          "at": [
+            0,
+            0.4,
+            0
+          ],
+          "yaw": 0,
+          "posture": "walking",
+          "look": {
+            "robe": true,
+            "apron": null,
+            "jacket": [
+              0.07,
+              0.07,
+              0.1
+            ],
+            "trousers": [
+              0.07,
+              0.07,
+              0.1
+            ],
+            "sash": [
+              0.2,
+              0.19,
+              0.22
+            ],
+            "sleeve": 0.97
+          },
+          "walk": {
+            "from": [
+              0,
+              1.9,
+              0
+            ],
+            "to": [
+              0,
+              -0.5,
+              0
+            ]
+          }
+        }
+      },
+      "actions": [
+        {
+          "prop": "lantern",
+          "do": "hold",
+          "who": "sayo"
+        }
+      ],
+      "props": [
+        "lantern"
       ]
+    },
+    "1-20": {
+      "characters": [
+        "sayo"
+      ],
+      "props": [
+        "lantern"
+      ],
+      "camera": {
+        "framing": "INSERT",
+        "subject": "lantern",
+        "angle": "low",
+        "lens": 50,
+        "frame": 0.85,
+        "azimuth": 28,
+        "elevation": 4,
+        "move": "static"
+      },
+      "marks": {
+        "sayo": {
+          "at": [
+            0,
+            0.4,
+            0
+          ],
+          "yaw": 0,
+          "posture": "walking",
+          "look": {
+            "robe": true,
+            "apron": null,
+            "jacket": [
+              0.07,
+              0.07,
+              0.1
+            ],
+            "trousers": [
+              0.07,
+              0.07,
+              0.1
+            ],
+            "sash": [
+              0.2,
+              0.19,
+              0.22
+            ],
+            "sleeve": 0.97
+          },
+          "walk": {
+            "from": [
+              0,
+              1.1,
+              0
+            ],
+            "to": [
+              0,
+              -0.3,
+              0
+            ]
+          }
+        }
+      },
+      "actions": [
+        {
+          "prop": "lantern",
+          "do": "hold",
+          "who": "sayo"
+        }
+      ],
+      "beats": [
+        {
+          "t": 0.0,
+          "who": "sayo",
+          "emotion": "sorrow",
+          "intensity": 0.35,
+          "restraint": 0.9,
+          "gaze": "down",
+          "action": "she walks as if someone beside her needed the light"
+        }
+      ]
+    },
+    "1-21": {
+      "camera": {
+        "framing": "MLS",
+        "subject": "tray",
+        "angle": "eye",
+        "lens": 35,
+        "frame": 1.7,
+        "azimuth": 0,
+        "elevation": 15,
+        "move": "push",
+        "amount": 0.04
+      },
+      "props": [
+        "hearth",
+        "tray",
+        "cushion"
+      ],
+      "notes": "A place laid for someone, and no one there."
+    },
+    "1-22": {
+      "characters": [
+        "sayo"
+      ],
+      "props": [
+        "tray"
+      ],
+      "camera": {
+        "framing": "INSERT",
+        "subject": "tray",
+        "angle": "high",
+        "lens": 70,
+        "frame": 0.7,
+        "azimuth": 32,
+        "elevation": 30
+      },
+      "actions": [
+        {
+          "prop": "tray",
+          "do": "present",
+          "who": "sayo",
+          "at": 0.4,
+          "until": 5.8
+        }
+      ],
+      "beats": [
+        {
+          "t": 0.0,
+          "who": "sayo",
+          "emotion": "tenderness",
+          "intensity": 0.4,
+          "action": "an open hand to each dish in turn: rice, fish, pickles, soup",
+          "restraint": 0.8,
+          "gaze": "down"
+        }
+      ],
+      "posture": {
+        "sayo": "kneeling"
+      }
     },
     "1-23": {
       "characters": [
@@ -677,7 +905,8 @@
       "camera": {
         "framing": "MCU",
         "angle": "eye",
-        "lens": 65
+        "lens": 65,
+        "azimuth": 14
       },
       "performance": "capture",
       "beats": [
@@ -704,7 +933,22 @@
           "gaze": "sayo",
           "action": "waits"
         }
-      ]
+      ],
+      "marks": {
+        "tsumugi": {
+          "at": [
+            1.97,
+            -1.31,
+            0
+          ],
+          "yaw": -131,
+          "posture": "standing"
+        }
+      },
+      "_why_marks": "She stands behind the paper screen's end: its edge hides half her face from Sayo's side, where the camera is.",
+      "continuity": {
+        "axis": "She appears from behind the screen on the room's other side: no line has been drawn between them yet in this scene."
+      }
     },
     "1-24": {
       "characters": [
@@ -737,6 +981,24 @@
           "action": "'A guest who can't see well.' Her head lowers a little"
         }
       ]
+    },
+    "1-25": {
+      "props": [
+        "tray",
+        "cushion"
+      ],
+      "camera": {
+        "framing": "CU",
+        "subject": "cushion",
+        "angle": "high",
+        "lens": 60,
+        "frame": 0.85,
+        "azimuth": 38,
+        "elevation": 24,
+        "move": "push",
+        "amount": 0.03
+      },
+      "notes": "Everything is laid and warm; the cushion stays flat."
     },
     "1-26": {
       "characters": [

@@ -48,6 +48,7 @@ WORK_WORDS = (                           # (what the words say, the action that 
     (r"\b(?:turns?|turning|folds?|folding)\s+the\s+(?:rice|mochi)\b", "turn", "rice", ""),
     (r"\b(?:shapes?|shaping|kneads?|kneading|rolls?|rolling)\b[^.;:]*\b(?:mochi|dumplings?|rice)\b", "shape", "mochi",
      ""),
+    (r"\bhands? presents?\b", "present", "tray", ""),
     (r"\b(?:traces?|tracing)\b[^.;:]*\b(?:seam|bowl|crack)\b", "trace", "bowl", ""),
 )
 WORN = ("jacket",)                       # worn, not handled: the who line and the model sheet show it

@@ -77,6 +77,7 @@ def character_entries(p, cfg: dict, d, chapter: int, the_set: dict) -> list[dict
             reach = costume.sleeve_reach(costume.costume_line(costume_words(p), name, chapter))
             if reach is not None:
                 look["sleeve"] = reach
+        look.update(mark.get("look") or {})                # what she wears in this scene (formal dress)
         fig = None
         stand_in = cfg.get("stand_in", "anime")
         if not spec.get("procedural") and not has_model and stand_in == "anime":
@@ -92,8 +93,33 @@ def character_entries(p, cfg: dict, d, chapter: int, the_set: dict) -> list[dict
                     "model": str(model_path) if has_model else "",
                     "model_wanted": model, "face_names": spec.get("face_names", {}),
                     "eye_height_m": spec.get("eye_height_m", {}), "look": look, "figure": fig,
-                    "stand_in": stand_in})
+                    "stand_in": stand_in, "path": mark.get("walk") or {}})
     return out
+
+
+STEPS_A_SECOND, STEP_RISE = 1.7, 0.012      # a slow walk's bob
+
+
+def walk_motion(props: dict, chars: dict, frames: int, fps: int) -> None:
+    """Someone who walks through the shot ("walk": {"from": [x, y, z], "to": [x, y, z]} on their mark, whose "at" is
+    where the camera and their eyelines have them, the middle): c["walk"], where they are at each frame, with the
+    small rise of each step. What they hold goes with them."""
+    for c in chars.values():
+        path = c.pop("path", None)
+        if not path:
+            continue
+        a, b = list(path["from"]), list(path["to"])
+        track = []
+        for f in range(frames):
+            p = [a[i] + (b[i] - a[i]) * f / max(1, frames - 1) for i in range(3)]
+            p[2] += STEP_RISE * abs(math.sin(math.pi * STEPS_A_SECOND * f / fps))
+            track.append([round(x, 4) for x in p])
+        c["walk"] = track
+        for pr in props.values():
+            if any(h.get("who") == c["name"] for h in pr.get("held") or []) and pr.get("motion"):
+                pr["motion"] = [{**m, "at": [round(m["at"][i] + track[f][i] - c["at"][i], 4) for i in range(3)]}
+                                for f, m in enumerate(pr["motion"])]
+                pr["at"] = list(pr["motion"][0]["at"])
 
 
 def mark_entry(cfg: dict, name: str, mark: dict, chapter: int) -> dict:
@@ -402,7 +428,8 @@ def rise(frames: int, base: dict, by: float = 9.0) -> list[dict]:
 def prop_entries(p, cfg: dict, d, chapter: int, the_set: dict, frames: int, fps: int) -> dict:
     props = {}
     for name, spec in the_set.get("props", {}).items():
-        props[name] = {"kind": name, "at": list(spec.get("at", [0, 0, 0])), "rot": list(spec.get("rot", [0, 0, 0]))}
+        props[name] = {**spec, "kind": name, "at": list(spec.get("at", [0, 0, 0])),
+                       "rot": list(spec.get("rot", [0, 0, 0]))}
     for name in d.props:
         props.setdefault(name, {"kind": name, "at": [0, 0, 0], "rot": [0, 0, 0]})
     for name, state in cfg.get("props_state", {}).items():
@@ -483,6 +510,9 @@ def held_motion(props: dict, chars: dict, d, frames: int, fps: int) -> dict[str,
         pr = props[prop]
 
         def spot(who: str, prop: str = prop) -> list[float]:
+            if prop in hands.HUNG:
+                c = chars[who]
+                return hands.carry_spot(prop, c["at"], layout.facing_vec(c["yaw"]), c["height"])
             mine = per_hands.get(who, [])
             side = ("L", "R")[mine.index(prop) % 2] if len(mine) > 1 else ""
             return hand_spot(chars[who], side)
@@ -600,7 +630,10 @@ def hand_targets(props: dict, c: dict, acts_of: dict, d, f: int, fps: int, side:
     out: list[tuple[float, dict]] = []
     on = sorted(((hands_on(acts, who, t), prop) for prop, acts in acts_of.items()), reverse=True)
     on = [(w, prop) for w, prop in on if w > 0][:2]
-    if on:
+    if on and on[0][1] in hands.HUNG:
+        if side == "R":
+            out.append((_smooth01(on[0][0]), hands.carry(on[0][1], prop_at(props[on[0][1]], f + 1), facing, k)))
+    elif on:
         w, prop = on[0] if len(on) == 1 else on[0 if side == "L" else 1]
         at = prop_at(props[prop], f + 1)
         centre = [at[0], at[1], at[2] + PROP_CENTRE.get(prop, 0.05)]
@@ -616,6 +649,10 @@ def hand_targets(props: dict, c: dict, acts_of: dict, d, f: int, fps: int, side:
             out.append((1.0, hands.grip(m["at"], m["axis"], facing, side, k)))
         elif a["do"] == "shape":
             out.append((1.0, hands.shape(prop_at(pr, f + 1), facing, t, side, k, PROP_SIZE["mochi"][1])))
+        elif a["do"] == "present" and side == "R":
+            share = (t - float(a.get("at", 0))) / (float(a["until"]) - float(a.get("at", 0)))
+            out.append((_smooth01(t / PICK_SECONDS + 0.5), hands.present(prop_at(pr, f + 1), float(pr["rot"][2]),
+                                                                        facing, share, k)))
         elif a["do"] == "trace" and side == "R":
             near = _smooth01((t - (float(a.get("at", 0)) - PICK_SECONDS)) / PICK_SECONDS)
             out.append((near, hands.trace(prop_at(pr, f + 1), float(pr["rot"][2]), hands.trace_share(a, t), facing, k)))
@@ -906,6 +943,7 @@ def build(p, shot_id: str, preview: bool = False, frames_only: tuple[int, int] |
     presented = present_to_camera(props, chars, cam, d, frames, fps)   # a held prop her body would hide
     seam_to(props, d, cam["keys"][0]["loc"])
     arm_motion(props, chars, d, frames, fps)               # arms and hands that hold, take, give and work it
+    walk_motion(props, chars, frames, fps)
     # eyelines match across cuts: someone on their mark off screen can still be looked at
     seen_by = dict(chars)
     for name, mark in {**the_set.get("marks", {}), **d.marks}.items():

@@ -133,6 +133,12 @@ def test_every_chapter_is_checked_and_a_finding_can_be_accepted(proj):
         found = C.check(proj, chapter)
         assert found == C.check(proj, chapter)                                      # the same every time
         assert all(x.shot in shots and x.rule in C.RULES and x.message for x in found)
+    assert cli.continuity_cmd(proj, 1) == 0                     # chapter 1's cuts all hold, or its sheets say why not
+    acting = proj.style_bible / "acting.json"
+    data = json.loads(acting.read_text(encoding="utf-8"))
+    for sheet in data["shots"].values():
+        sheet.pop("continuity", None)
+    acting.write_text(json.dumps(data), encoding="utf-8")
     found = C.check(proj, 1)
     assert found and cli.continuity_cmd(proj, 1) == 3                               # the 180-degree crossings
     _accept_all(proj, found)
