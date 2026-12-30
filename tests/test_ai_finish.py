@@ -365,6 +365,11 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     assert "rosy cheeks" not in both and "fringe" not in both
 
 
+def test_a_face_close_up_is_painted_from_her_head_not_her_whole_figure():
+    assert steps.head_of([0.0, 0.0, 0.32, 1.0]) == [0.0, 0.0, 0.32, 0.45]       # a standing figure's view
+    assert steps.head_of([0.8, 0.05, 0.17, 0.28]) == [0.8, 0.05, 0.17, 0.28]    # an expression panel, as it is
+
+
 def test_a_resting_mallet_is_said_as_its_handle_and_the_moon_with_its_place(tmp_path):
     """1-13 told of "a mallet with a thick head" where only its handle stood, the finish drew one on the moon."""
     proj = copy_project(tmp_path)

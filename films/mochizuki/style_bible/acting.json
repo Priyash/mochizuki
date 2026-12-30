@@ -603,11 +603,11 @@
         "tsumugi"
       ],
       "camera": {
-        "framing": "ECU",
+        "framing": "CU",
         "angle": "low",
-        "lens": 100,
+        "lens": 85,
         "move": "push",
-        "amount": 0.04,
+        "amount": 0.06,
         "fstop": 1.8
       },
       "beats": [
@@ -624,16 +624,18 @@
       "marks": {
         "tsumugi": {
           "at": [
-            -0.1,
-            1.05,
+            -0.75,
+            1.1,
             0
           ],
-          "yaw": 145,
-          "posture": "standing"
+          "yaw": 142
         }
       },
       "continuity": {
         "axis": "The moon fills the frame between them (1-15): the cut goes through it, from her back to her eyes."
+      },
+      "posture": {
+        "tsumugi": "kneeling"
       }
     },
     "1-17": {
