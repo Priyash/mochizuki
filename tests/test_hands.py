@@ -177,6 +177,33 @@ def test_a_reel_paints_several_shots_in_one_session_and_reports_each_as_its_own_
     assert list(ft.parts(again["jobs"])) == [a, b] and again["shot"] == "1-05,1-16"
 
 
+def test_a_key_frame_is_chosen_from_tries_kept_for_its_staging_and_goes_with_the_finish(tmp_path):
+    pil = pytest.importorskip("PIL.Image")
+    from engine import steps
+    from engine.providers.kaggle import finish_test as ft
+    from engine.providers.release import Release
+    proj = copy_project(tmp_path)
+    _guide(proj, "1-05")
+    rel = Release("o/r", gh=FakeRelease(tmp_path / "gh").gh, tag=ft.RELEASE)
+    t = ft.build(proj, "1-05", ["ai_finish_720"], ["depth"], tmp_path / "w", rel, keys=4)
+    job = t["jobs"][0]
+    assert job["keys"] == 4 and job["key"].endswith("-ai_finish_720-keys") and "first" not in job
+    picture = tmp_path / "try-3.png"
+    pil.new("RGB", (1280, 720), (10, 20, 30)).save(picture)
+    assert steps.key_frame(proj, "1-05") is None
+    steps.set_key(proj, "1-05", picture)
+    assert steps.key_frame(proj, "1-05") == proj.style_bible / "keys" / "1-05.png"
+    job = ft.build(proj, "1-05", ["ai_finish_720"], ["depth"], tmp_path / "w2", rel)["jobs"][0]
+    assert job["first"].endswith("1-05.png") and "keys" not in job
+    acting = proj.style_bible / "acting.json"
+    data = json.loads(acting.read_text(encoding="utf-8"))
+    data["shots"]["1-05"]["camera"]["lens"] = 60
+    acting.write_text(json.dumps(data), encoding="utf-8")
+    assert steps.key_frame(proj, "1-05") is None                                # staged anew: another picture
+    steps.set_key(proj, "1-05", None)
+    assert not (proj.style_bible / "keys" / "1-05.png").exists()
+
+
 def test_a_reels_shots_are_judged_by_the_pace_of_the_ones_before_not_by_a_t4s_estimate(tmp_path, monkeypatch):
     from test_ai_finish import _worker
     w = _worker()

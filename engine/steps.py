@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -695,6 +696,10 @@ PROMPT_UNITS = 385        # words and marks the finish reads of a prompt: its te
                           # 1.3 to a word, and what comes after is never seen
 
 
+FAR = ("islet", "pines", "ridges", "terraces", "eaves", "racks", "floor", "sky")   # named last of all: far off, or
+#                         plain in the guide. Unsaid, what stands near is made up: a vase of grass became a lamp (1-04)
+
+
 def units(text: str) -> int:
     """How long a prompt is, in words and marks."""
     return len(re.findall(r"\w+|[^\w\s]", text))
@@ -734,7 +739,8 @@ def in_frame(p: Project, s: Shot, cfg: dict, seen: dict, people: set[str], room:
             first = say[name].split(", ")[0]
             say[name] = f"{first} {place_words(where[name])}" if name in PLACED and name in where and \
                 not first.endswith("picture") else first
-        for name in [n for n in reversed(say) if n not in used and n not in (*PLACED, "lantern")]:
+        spare = [n for n in reversed(say) if n not in used and n not in (*PLACED, "lantern")]
+        for name in sorted(spare, key=lambda n: n not in FAR):
             if units(line()) <= room:
                 break
             del say[name]
@@ -844,6 +850,41 @@ def sheets_missing(p: Project, s: Shot, refs: list[Path]) -> bool:
     return any(facing.get(c) != "back" for c in finish_cast(p, s) if not seen or c in seen)
 
 
+KEYS = "keys"             # style_bible/keys: each shot's key frame, <shot>.png, and keys.json, the staging it is of
+
+
+def _staging(p: Project, shot_id: str) -> str:
+    """What a key frame was painted over: the shot's own acting sheet. Staged anew, its key frame is out of date."""
+    f = p.style_bible / "acting.json"
+    sheet = (json.loads(f.read_text(encoding="utf-8")).get("shots") or {}).get(shot_id) if f.exists() else None
+    return hashlib.sha1(json.dumps(sheet, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+
+
+def key_frame(p: Project, shot_id: str) -> Path | None:
+    """The shot's key frame: the picture its finish starts from; None without one, or when its staging has changed."""
+    picture, book = p.style_bible / KEYS / f"{shot_id}.png", p.style_bible / KEYS / "keys.json"
+    if not picture.exists() or not book.exists():
+        return None
+    return picture if json.loads(book.read_text(encoding="utf-8")).get(shot_id) == _staging(p, shot_id) else None
+
+
+def set_key(p: Project, shot_id: str, picture: Path | None) -> str:
+    """Keep `picture` as the shot's key frame (None: forget it)."""
+    s = p.shot(shot_id)
+    folder = p.style_bible / KEYS
+    folder.mkdir(parents=True, exist_ok=True)
+    f, target = folder / "keys.json", folder / f"{s.id}.png"
+    book = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    if picture is None:
+        target.unlink(missing_ok=True)
+        book.pop(s.id, None)
+    else:
+        shutil.copyfile(picture, target)
+        book[s.id] = _staging(p, s.id)
+    f.write_text(json.dumps(book, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return f"{s.id}: {'no key frame' if picture is None else 'its finish starts from ' + p.rel(target)}"
+
+
 def finish_spec(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH,
                 control: str | None = None) -> dict | None:
     """The job that finishes `s` from its guide clip: None while someone in it has no reference still."""
@@ -859,6 +900,9 @@ def finish_spec(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH,
     people = people_clip(p, s.id, clip)
     if people is not None:                           # where the people are: the worker holds the 3D on the rest
         spec["people"] = p.rel(people)
+    key = key_frame(p, s.id)
+    if key is not None:                              # its approved first frame: who is who is settled there
+        spec["first"] = p.rel(key)
     camera = guide_seen(p, s.id).get("camera")
     if isinstance(camera, dict):                     # the 3D camera's lens and focus: the compositing pass's
         spec["camera"] = camera

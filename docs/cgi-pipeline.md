@@ -257,6 +257,10 @@ expression sheet, and the animation director corrects faces in nearly every cut.
   each frame, as staged, it is pressed, bulges round the blow, clings to the mallet as it lifts and keeps the print
   until hands fold it over. The renderer gives it a mesh for each frame that differs. A blow also stirs the lantern on
   its cord and the grass in its vase (`plan.quake`), and mochi gives between the palms.
+* **A key frame first.** The guide is grey: it does not say which figure is the grandmother, so who she becomes is a
+  throw of the dice (1-04, three finishes, three women). `finish-test 1-04 --keys 4` (finish-reel's `keys`) paints only
+  a shot's first frame, that many times, for about a minute's price each; `key 1-04 picture.png` keeps the right one in
+  `style_bible/keys/`, and the shot's finish starts from it. Staged anew, a shot needs a new key frame.
 * **The camera's own numbers.** A sheet's camera may give `frame` (metres the frame's height holds), `azimuth`,
   `elevation`, and for a view of the place `height` and `side`, where a word is not enough.
 * **Each clip its own acting.** A finish longer than 81 frames is painted in clips; each is told only the beats it plays

@@ -103,7 +103,7 @@ def finish_test(p: Project, args) -> int:
     if args.backend == ft.BOTH or args.resume:
         return race(p, args, ft, kgc, rel, work, engines, controls, tweaks)
     r = ft.run(p, kgc, rel, args.shot, engines, controls, work, args.minutes, backend=args.backend or "kaggle",
-               batches=Release(repo), wait=args.wait, keep=args.keep, tweaks=tweaks)
+               batches=Release(repo), wait=args.wait, keep=args.keep, tweaks=tweaks, keys=args.keys)
     print("\n".join(kgc.log[-6:]))
     print(json.dumps(r, indent=1, default=str))
     return 0 if r["jobs"] and all(j["ok"] for j in r["jobs"].values()) and not r.get("problems") else 3
@@ -381,6 +381,9 @@ def main(argv=None) -> int:
     a.add_argument("--variants", default="fp16,fp32", help="precisions to try, in order (fp16, fp32, bf16, config)")
     a.add_argument("--minutes", type=int, default=60)
     a.add_argument("--out", default="probe-out")
+    a = sub.add_parser("key", help="a shot's key frame: its chosen first frame, which its AI finish starts from")
+    a.add_argument("shot")
+    a.add_argument("picture", nargs="?", help="the picture (none: forget the shot's key frame)")
     a = sub.add_parser("finish-test", help="one shot's AI finish on a Kaggle T4 (or Colab), outside the ledger "
                                           "(render it with --guides first)")
     a.add_argument("shot", nargs="?", help="the shot, or several (1-02,1-03): a reel, painted in one GPU session "
@@ -412,6 +415,8 @@ def main(argv=None) -> int:
                    help="both: prefer-bf16 (bf16 GPUs first, a T4's fp16 run counts only if every clip came out "
                         "clean), race (the first to give a GPU runs it) or off (Colab alone: Kaggle's GPU hours "
                         "are kept for other notebooks)")
+    a.add_argument("--keys", type=int, default=0, metavar="N", help="paint only each shot's first frame, N times, "
+                   "to choose its key frame from (then: key SHOT PICTURE)")
     a.add_argument("--tweak", action="append", default=[], metavar="KEY=VALUE",
                    help="this test only, its engines' settings changed in memory (config.json stays as it is): "
                         "KEY=VALUE (VALUE as JSON where it parses), KEY.NAME=VALUE for one entry of who or crops, "
@@ -591,6 +596,9 @@ def main(argv=None) -> int:
         print("\n".join(kgc.log[-6:]))
         print(json.dumps(r, indent=1, default=str))
         return 0 if any(j.get("ok") for j in r["jobs"].values()) else 3
+    if args.cmd == "key":
+        print(steps.set_key(p, args.shot, Path(args.picture) if args.picture else None))
+        return 0
     if args.cmd == "finish-test":
         return finish_test(p, args)
     led = steps.open_ledger(p)

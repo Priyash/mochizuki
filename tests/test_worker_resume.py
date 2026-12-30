@@ -259,6 +259,40 @@ def test_a_two_clip_finish_paused_in_its_second_clip_carries_on_to_the_same_fram
     assert not (w.RESUME_DIR / "ft-job").exists()          # the clip is made: its checkpoint is gone
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+def test_a_shots_first_frame_is_painted_several_ways_and_the_shot_goes_on_from_the_chosen_one(tmp_path, monkeypatch):
+    w = _worker()
+    w.RESUME_DIR, w.DEADLINE = None, None
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=8",
+                    "-t", "2", "-pix_fmt", "yuv420p", str(tmp_path / "depth.mp4")], check=True)
+    chosen = Image.fromarray(np.full((48, 96, 3), (200, 40, 90), "uint8"))
+    chosen.save(tmp_path / "key.png")
+    cfg = {"model": "toy", "width": 32, "height": 32, "fps": 8, "max_frames": 9, "steps": STEPS,
+           "guidance_scale": 5.0, "max_refs": 2}
+    g = torch.Generator("cpu").manual_seed(3)
+    e = object.__new__(w.WanFinish)
+    e.cfg, e.torch, e.pipe, e.negative, e.resumable = cfg, torch, _pipe(w), "n", False
+    e.embeds = {"p": torch.randn(1, 8, 32, generator=g), "n": torch.randn(1, 8, 32, generator=g)}
+    made = {}
+    monkeypatch.setattr(w, "write_video", lambda frames, out, fps, crf: made.__setitem__(out.name, (frames, fps)))
+    job = {"key": "ft-job", "seconds": 1, "control": "depth.mp4", "refs": [], "prompt": "p"}
+    info = e.run({**job, "keys": 3}, tmp_path, tmp_path / "keys.mp4")
+    stills, fps = made["keys.mp4"]
+    assert info["frames"] == 3 and stills.shape == (3, 32, 32, 3) and fps == 1
+    assert (stills[0] != stills[1]).any() and (stills[1] != stills[2]).any()            # each from its own seed
+    given, real = [], type(e.pipe).__call__
+
+    def spy(self, *a, **kw):
+        given.append(kw)
+        return real(self, *a, **kw)
+    monkeypatch.setattr(type(e.pipe), "__call__", spy)
+    e.run({**job, "first": "key.png"}, tmp_path, tmp_path / "shot.mp4")
+    kw = given[0]
+    assert np.asarray(kw["video"][0]).reshape(-1, 3).mean(0) == pytest.approx([200, 40, 90], abs=1)
+    assert np.asarray(kw["mask"][0]).max() == 0 and np.asarray(kw["mask"][1]).min() == 255    # it is kept
+    assert len(kw["video"]) == len(kw["mask"]) == kw["num_frames"]
+
+
 # ---------------------------------------------------------------- the 3D's hold, token by token
 def test_one_strength_for_everything_stays_one_number():
     w, pipe = _worker(), _pipe()
