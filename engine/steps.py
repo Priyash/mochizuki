@@ -605,7 +605,7 @@ WORKING = {      # what hands do to a prop (staging/hands.py), as the finish is 
     "strike": "{who} swings {thing} with both hands round its handle.",
     "turn": "{who}'s two bare hands fold {thing} over, fingers under its edge.",
     "present": "{who}'s open hand offers each dish of {thing} in turn, palm up.",
-    "shape": "{who}'s two bare hands roll {thing} between the palms.",
+    "shape": "{who}'s two bare hands roll {thing}, small enough to hide in one hand, between the palms.",
     "trace": "The tip of {who}'s index finger moves along the gold seam of {thing}, held in the other hand.",
 }
 
@@ -662,15 +662,37 @@ def guide_seen(p: Project, shot_id: str) -> dict:
         return {}
 
 
+HEAD_MIN = 0.6            # a thing at rest that shows less than this of its head (guides.HEADS) is said as a handle
+PLACED = ("moon",)        # what the finish is told the place of: a pale disc in the depth guide can be anything
+
+
+def place_words(where: list) -> str:
+    """Where in the frame a thing is, and whether it climbs, from the guides' [first, last] [across, down]."""
+    (_, v0), (u, v) = where
+    across = "at the left" if u < 0.36 else "at the right" if u > 0.64 else "in the middle"
+    height = "high" if v < 0.34 else "low" if v > 0.6 else "halfway up"
+    return f"{'rising, ' if v0 - v > 0.08 else ''}{height} {across} of the picture"
+
+
 def in_frame(p: Project, s: Shot, cfg: dict, seen: dict, people: set[str]) -> str:
     """The things the camera sees, largest first, in engines.ai_finish.things' words (a set piece's own
-    material first: floor.snow), leaving out the people the prompt already describes."""
+    material first: floor.snow), leaving out the people the prompt already describes. A thing whose head is hidden
+    is said by what shows (mallet.handle): told of a mallet's thick head where only its handle stood in the guide,
+    the finish put one on the rising moon. The moon is said with its place, for the same reason."""
     things = cfg.get("things") or {}
     scene = p.scene_of(s)[0] or ""
     from .cgi.plan import set_for  # noqa: PLC0415 - the 3D pipeline's sets
     material = {pc["kind"]: pc.get("material") for pc in set_for(p, scene).get("pieces", [])}
-    said = [things.get(f"{name}.{material.get(name)}") or things.get(name) or name.replace("_", " ")
-            for name, share in seen.items()
+    heads, where = seen.get("heads") or {}, seen.get("where") or {}
+    d, _ = _acting(p, s)
+    used = {a.get("prop") for a in d.actions} if d is not None else set()       # swung, it is seen whole in turn
+
+    def words(name: str) -> str:
+        part = "handle" if name not in used and heads.get(name, 1.0) < HEAD_MIN else material.get(name)
+        say = things.get(f"{name}.{part}") or things.get(name) or name.replace("_", " ")
+        return f"{say} {place_words(where[name])}" if name in PLACED and name in where else say
+
+    said = [words(name) for name, share in seen.items()
             if isinstance(share, (int, float)) and share >= SEEN_MIN and name not in people]
     said = list(dict.fromkeys(said))
     return f"In the frame: {', '.join(said)}." if said else ""

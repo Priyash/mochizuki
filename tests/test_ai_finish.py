@@ -362,6 +362,22 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
                                       "Sayo is seen in profile. Tsumugi is seen from behind."]
 
 
+def test_a_resting_mallet_is_said_as_its_handle_and_the_moon_with_its_place(tmp_path):
+    """1-13 told of "a mallet with a thick head" where only its handle stood, the finish drew one on the moon."""
+    proj = copy_project(tmp_path)
+    cfg = steps.finish_config(proj, "ai_finish_720")
+    seen = {"sky": 0.5, "mallet": 0.02, "moon": 0.01, "heads": {"mallet": 0.3},
+            "where": {"moon": [[0.5, 0.85], [0.5, 0.67]], "mallet": [[0.1, 0.5], [0.1, 0.5]]}}
+    said = steps.in_frame(proj, proj.shot("1-13"), cfg, seen, set())
+    assert said == ("In the frame: the sky, the long plain wooden handle of a mallet resting head down in the "
+                    "mortar, the full moon rising, low in the middle of the picture.")
+    seen["heads"] = {"mallet": 0.9}
+    assert "barrel-shaped" in steps.in_frame(proj, proj.shot("1-13"), cfg, seen, set())      # its head shows
+    seen["heads"] = {"mallet": 0.3}
+    assert "barrel-shaped" in steps.in_frame(proj, proj.shot("1-04"), cfg, seen, set())      # she swings it
+    assert steps.place_words([[0.96, 0.15], [0.96, 0.15]]) == "high at the right of the picture"
+
+
 def test_a_finish_test_tweaks_its_engines_in_memory_only(tmp_path):
     from engine.providers.kaggle import finish_test as ft
     proj = copy_project(tmp_path)
