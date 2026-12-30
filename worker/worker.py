@@ -946,8 +946,43 @@ class WanFinish:
         log(f"finish engine: {cfg['model']} {dtype}, {placed}, {cfg.get('steps', 30)} steps, "
             f"{cfg['width']}x{cfg['height']}; GPU memory in use {used:.1f} GB")
 
+    def keys(self, job: dict, inputs: Path, out: Path) -> dict:
+        """The shot's first frame painted job["keys"] times, each from a seed of its own: a clip of stills, one a
+        second. The guide is grey: it does not say which figure is the grandmother, so who she becomes is a throw of
+        the dice, and a frame costs a thirtieth of the shot. The right one is chosen, and the shot starts from it."""
+        import numpy as np  # noqa: PLC0415
+        torch, c = self.torch, self.cfg
+        w, h, fps = c["width"], c["height"], c["fps"]
+        guide = guide_frames(inputs / job["control"], 1, w, h, fps)
+        refs = [letterbox(inputs / r, w, h) for r in job.get("refs", [])[: int(c.get("max_refs", 2))]]
+        setting = c.get("set_conditioning_scale")
+        people = None
+        if setting is not None and job.get("people"):
+            people = people_masks(inputs / job["people"], 1, w, h, fps)
+        dev, made = self.pipe._execution_device, []
+        for k in range(int(job["keys"])):
+            t0 = time.time()
+            kwargs = {"video": guide, "mask": None, "reference_images": refs or None,
+                      "prompt_embeds": self.embeds[clip_prompt(job, 0)].to(dev),
+                      "negative_prompt_embeds": self.embeds[self.negative].to(dev),
+                      "height": h, "width": w, "num_frames": 1, "num_inference_steps": int(c.get("steps", 30)),
+                      "guidance_scale": c.get("guidance_scale", 5.0),
+                      "conditioning_scale": vace_scale(self.pipe, 1, len(refs), w, h, c.get("conditioning_scale", 1.0),
+                                                       job.get("ref_scales") or c.get("ref_conditioning_scale"),
+                                                       setting, people),
+                      "generator": torch.Generator("cpu").manual_seed(seed_for(job["key"]) + k), "output_type": "np"}
+            with torch.inference_mode():
+                video = self.pipe(**kwargs).frames[0]
+            check_not_blank(video, "key frame")
+            made.append((np.clip(video[:1], 0, 1) * 255).round().astype("uint8"))
+            log(f"{job['key']}: key frame {k + 1}/{job['keys']} in {time.time() - t0:.0f} s")
+        write_video(np.concatenate(made, axis=0), out, 1, crf=4)
+        return {"frames": len(made), "fps": 1, "width": w, "height": h, "seed": seed_for(job["key"]), "refs": len(refs)}
+
     def run(self, job: dict, inputs: Path, out: Path) -> dict:
         import numpy as np  # noqa: PLC0415
+        if job.get("keys"):
+            return self.keys(job, inputs, out)
         torch, c = self.torch, self.cfg
         w, h, fps = c["width"], c["height"], c["fps"]
         ov = FINISH_OVERLAP
@@ -969,7 +1004,7 @@ class WanFinish:
         if self.resumable and RESUME_DIR is not None:
             fingerprint = hashlib.sha1(json.dumps([c["model"], steps, w, h, fps, segs, c.get("guidance_scale", 5.0),
                                                    c.get("flow_shift"), c.get("scheduler"), seed_for(job["key"]),
-                                                   held, bool(people)],
+                                                   held, bool(people), job.get("first")],
                                                   sort_keys=True).encode()).hexdigest()[:16]
             ck = Checkpoint(RESUME_DIR, job["key"], fingerprint)
         clips, start, prev, heads = [], 0, None, []
@@ -981,6 +1016,9 @@ class WanFinish:
                 if prev is not None:     # a chained clip goes on from the last one's last frames, kept as they are:
                     frames_in = [_image(f) for f in prev[-ov:]] + frames_in[ov:]   # given only as a still to look
                     mask = [keep] * ov + [paint] * (frames - ov)     # at, it painted the shot afresh (a jump)
+                elif job.get("first"):   # the chosen key frame: the shot goes on from it, as a clip from the last
+                    frames_in = [cover(inputs / job["first"], w, h), *frames_in[1:]]
+                    mask = [keep] + [paint] * (frames - 1)
                 dev = self.pipe._execution_device          # the pipeline moves given embeddings in dtype only
                 said = clip_prompt(job, n)
                 kwargs = {"video": frames_in, "mask": mask, "reference_images": refs or None,
@@ -1168,6 +1206,16 @@ def guide_frames(clip: Path, count: int, w: int, h: int, fps: int) -> list:
     return frames + [frames[-1]] * (count - len(frames))
 
 
+def cover(path: Path, w: int, h: int):
+    """A picture as a frame of w x h, cropped as guide_frames crops the guide it was painted from."""
+    from PIL import Image  # noqa: PLC0415
+    img = Image.open(path).convert("RGB")
+    k = max(w / img.width, h / img.height)
+    big = img.resize((max(w, round(img.width * k)), max(h, round(img.height * k))), Image.LANCZOS)
+    x, y = (big.width - w) // 2, (big.height - h) // 2
+    return big.crop((x, y, x + w, y + h))
+
+
 def letterbox(path: Path, w: int, h: int):
     """A reference still fitted into w x h on white, whole (a crop could cut a face in half)."""
     from PIL import Image  # noqa: PLC0415
@@ -1187,6 +1235,12 @@ class StubFinish:
 
     def run(self, job: dict, inputs: Path, out: Path) -> dict:
         c = self.cfg
+        if job.get("keys"):
+            n = int(job["keys"])
+            subprocess.run([ffmpeg_exe(), "-loglevel", "error", "-y", "-i", str(inputs / job["control"]), "-vf",
+                            f"scale={c['width']}:{c['height']},format=yuv420p,setpts=N/TB", "-r", "1",
+                            "-frames:v", str(n), str(out)], check=True)
+            return {"frames": n, "fps": 1, "width": c["width"], "height": c["height"]}
         segs = wan_segments(job["seconds"], c["fps"], c["max_frames"], overlap=FINISH_OVERLAP)
         frames = sum(segs) - (len(segs) - 1) * FINISH_OVERLAP
         subprocess.run([ffmpeg_exe(), "-loglevel", "error", "-y", "-i", str(inputs / job["control"]),

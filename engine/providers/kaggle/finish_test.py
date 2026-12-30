@@ -171,7 +171,7 @@ def _added(was: str | None, text: str) -> str:
 
 
 def build(p: Project, shot_id: str, engines: list[str], controls: list[str], work: Path, release: Release,
-          minutes: int = 120, engine_set: str = "gpu", tweaks: dict | None = None) -> dict:
+          minutes: int = 120, engine_set: str = "gpu", tweaks: dict | None = None, keys: int = 0) -> dict:
     """The test's inputs, in work/<test id>: one finish job per engine and guide clip; the archive for
     Kaggle (with the worker) and the one for Colab's runner (which brings its own). tweaks: what tweak()
     changed for this test, kept in its manifest.
@@ -179,7 +179,10 @@ def build(p: Project, shot_id: str, engines: list[str], controls: list[str], wor
     Several shots ("1-02,1-03") are a reel: one GPU session paints them all, in the order given, so the model is
     loaded and a GPU asked for once (a load and a VM's start cost more than a short shot's painting). Each shot is
     still a test of its own, ft-<shot>-<time>, with its own inputs, finishes and summary on the release, so what
-    reads tests (finish-check, sequence-cut) reads a reel's shots as any other's."""
+    reads tests (finish-check, sequence-cut) reads a reel's shots as any other's.
+
+    keys: paint only each shot's first frame, that many times (the worker's keys()): <test>-<engine>-keys.mp4, a
+    clip of stills to choose the shot's key frame from (`key`). Its name ends in no guide's, so nothing cuts it in."""
     ids = [x.strip() for x in shot_id.split(",") if x.strip()]
     if len(set(ids)) != len(ids) or not ids:
         raise ValueError(f"give each shot once: {shot_id!r}")
@@ -203,6 +206,9 @@ def build(p: Project, shot_id: str, engines: list[str], controls: list[str], wor
                 if spec is None:
                     raise FileNotFoundError(f"{s.id} has no reference stills to be painted from (style_bible/refs)")
                 spec.update(key=f"{part}-{engine}-{control}", est_seconds=per_second * s.seconds, guide=control)
+                if keys:
+                    spec.update(key=f"{part}-{engine}-keys", est_seconds=per_second * keys / 6, keys=keys)
+                    spec.pop("first", None)
                 if len(ids) > 1:
                     spec["test"] = part
                 specs.append(spec)
@@ -247,7 +253,8 @@ def _part_archives(folder: Path, data: Path, jobs: list[dict]) -> list[Path]:
         tgz = folder / f"{part}-inputs.tar.gz"
         with tarfile.open(tgz, "w:gz") as t:
             t.add(m, arcname="manifest.json")
-            for name in sorted({x for j in own for x in (j.get("control"), j.get("people"), *(j.get("refs") or []))
+            for name in sorted({x for j in own for x in (j.get("control"), j.get("people"), j.get("first"),
+                                                             *(j.get("refs") or []))
                                 if x}):
                 t.add(data / name, arcname=name)
         made.append(tgz)
@@ -315,7 +322,8 @@ def compare(p: Project, t: dict, out: Path, results: dict) -> list[Path]:
         shutil.copyfile(clip, finished)
         made += [finished,
                  side_by_side(render, guide, finished, base.with_name(base.name + "-side.mp4"), int(cfg["fps"])),
-                 middle_frame(render, finished, refs, base.with_name(base.name + "-middle.png"), s.seconds,
+                 middle_frame(render, finished, refs, base.with_name(base.name + "-middle.png"),
+                              0 if job.get("keys") else s.seconds,
                               int(cfg["height"]))]
     return made
 
@@ -426,11 +434,11 @@ def _take_results(t: dict, batches: Release, a: dict) -> dict:
 def run(p: Project, kgc, release: Release, shot_id: str, engines: list[str], controls: list[str], work: Path,
         minutes: int = 120, poll: int = 60, sleep=time.sleep, engine_set: str = "gpu", backend: str = "kaggle",
         batches: Release | None = None, wait: float | None = None, keep: bool = False,
-        tweaks: dict | None = None) -> dict:
+        tweaks: dict | None = None, keys: int = 0) -> dict:
     """Build, run on Kaggle or Colab, fetch, compare, upload the results. Returns the summary."""
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {', '.join(BACKENDS)}")
-    t = build(p, shot_id, engines, controls, work, release, minutes, engine_set, tweaks)
+    t = build(p, shot_id, engines, controls, work, release, minutes, engine_set, tweaks, keys)
     _put_up(release, t)
     print(f"{t['test_id']}: {len(t['jobs'])} job(s) on {backend}; inputs at {release.url(t['archive'].name)}",
           flush=True)

@@ -47,6 +47,9 @@ on:
       session:
         description: "kaggle: a second session beside a running one gets a notebook of its own, named here (b)"
         default: ""
+      keys:
+        description: "kaggle: only each shot's first frame, painted this many times, to choose its key frame from"
+        default: "0"
       sequence:
         description: "Then cut these shots into a sequence (1-01..1-17)"
         default: ""
@@ -218,8 +221,9 @@ jobs:
           COLAB_CLI_ASSIGN_RETRIES: "1"
           FINISH_NOTEBOOK: ${{ inputs.session }}
           TWEAKS: ${{ inputs.tweaks }}
+          KEYS: ${{ inputs.keys }}
         run: |
-          args=()
+          args=(--keys "${KEYS:-0}")
           IFS=';' read -ra parts <<< "$TWEAKS"
           for t in "${parts[@]}"; do
             t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
