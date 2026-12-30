@@ -711,6 +711,17 @@ def finish_windows(s: Shot, cfg: dict) -> list[tuple[float, float]]:
     return out
 
 
+FACE_WORDS = re.compile(r"\b(face|eyes?|cheeks?|mouth|smile|nose|brows?)\b", re.IGNORECASE)
+FRONT_HAIR = re.compile(r" with an? [^,.]*\b(fringe|bangs)\b", re.IGNORECASE)
+
+
+def from_behind(words: str) -> str:
+    """Who someone is, without what only her front shows. Told of Sayo's "deeply lined kind face" in a shot from
+    behind (1-14), the finish painted that face on the back of her head."""
+    kept = [w for w in re.split(r", (?=an? )", FRONT_HAIR.sub("", words).rstrip(".")) if not FACE_WORDS.search(w)]
+    return ", ".join(kept) + "."
+
+
 def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path], window: tuple[float, float] | None = None) -> str:
     """The finish's prompt: its own look (engines.ai_finish.style, in place of style.txt, which describes the
     3D render's toon look), where the scene is (engines.ai_finish.place: the film's own geography, so what the
@@ -737,7 +748,9 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path], window: tupl
     frame = in_frame(p, s, cfg, seen, shown)
     facing = seen.get("facing")
     turned: dict[str, str] = facing if isinstance(facing, dict) else {}
-    ways = {"back": "is seen from behind", "side": "is seen in profile"}
+    people = "\n".join(from_behind(who[n]) if turned.get(n.split("_")[0]) == "back" else who[n]
+                       for n in names if n in who)
+    ways = {"back": "is seen from behind: the back of the head and the hair, no face", "side": "is seen in profile"}
     turns = " ".join(f"{n.title()} {ways[w]}." for n in sorted(shown) if (w := turned.get(n, "")) in ways)
     insert = hands_only(p, s)
     if insert:                                       # no face in it: said, and no face's acting

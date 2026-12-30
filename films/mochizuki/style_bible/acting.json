@@ -515,10 +515,13 @@
         "tsumugi"
       ],
       "camera": {
-        "framing": "MLS",
+        "framing": "MS",
         "angle": "behind",
+        "subject": "sayo+tsumugi",
         "lens": 35,
-        "subject": "sayo+tsumugi"
+        "azimuth": 190,
+        "elevation": -3,
+        "height": 0.1
       },
       "performance": "capture",
       "beats": [
@@ -558,24 +561,26 @@
       "marks": {
         "sayo": {
           "at": [
-            0.35,
-            1.15,
+            -0.2,
+            1.1,
             0
           ],
-          "yaw": 145,
-          "posture": "standing"
+          "yaw": 150
         },
         "tsumugi": {
           "at": [
-            -0.1,
-            1.05,
+            -0.75,
+            1.1,
             0
           ],
-          "yaw": 145,
-          "posture": "standing"
+          "yaw": 142
         }
       },
-      "_why_marks": "They stand at the porch's edge and face the moon (yaw 145 points at it), so the camera behind them sees their backs and the moon."
+      "_why_marks": "They kneel side by side at the porch's edge and face the moon, so the camera close behind them sees their backs and, between and above them, the moon.",
+      "posture": {
+        "sayo": "kneeling",
+        "tsumugi": "kneeling"
+      }
     },
     "1-15": {
       "camera": {

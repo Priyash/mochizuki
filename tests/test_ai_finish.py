@@ -311,7 +311,7 @@ def test_a_sheet_shows_each_character_the_way_the_camera_sees_her(tmp_path):
     assert refs == [steps.crop_ref(proj, proj.ref_path("sayo"), cfg["crops"]["sayo"][0]["box"]),   # her front,
                     steps.crop_ref(proj, proj.ref_path("bowl_ch1"), cfg["crops"]["bowl_ch1"])]     # the bowl alone
     prompt = steps.finish_prompt(proj, s, cfg, refs)
-    assert cfg["who"]["tsumugi_ch1"] in prompt and "Tsumugi is seen from behind." in prompt   # still said
+    assert steps.from_behind(cfg["who"]["tsumugi_ch1"]) in prompt and "Tsumugi is seen from behind" in prompt
     assert cfg["who"]["bowl_ch1"] in prompt and "gold kintsugi" in prompt     # the sheet's note: its one gold seam
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.3, "sayo": 0.1, "tsumugi": 0.05,
                                                        "facing": {"sayo": "side", "tsumugi": "side"}}))
@@ -359,7 +359,10 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
                                                        "facing": {"sayo": "side", "tsumugi": "back"}}))
     both = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo"), proj.ref_path("tsumugi_ch1")])
     assert both.splitlines()[4:6] == ["In the frame: the sky.",
-                                      "Sayo is seen in profile. Tsumugi is seen from behind."]
+                                      "Sayo is seen in profile. Tsumugi is seen from behind: the back of the "
+                                      "head and the hair, no face."]
+    assert "deeply lined kind face" in both and "a short black bob, an indigo" in both      # her back says no face
+    assert "rosy cheeks" not in both and "fringe" not in both
 
 
 def test_a_resting_mallet_is_said_as_its_handle_and_the_moon_with_its_place(tmp_path):
@@ -1600,7 +1603,8 @@ def test_the_prompt_says_what_the_hands_of_a_person_seen_from_behind_do(tmp_path
     cfg = steps.finish_config(proj)
     prompt = steps.finish_prompt(proj, s, cfg, steps.finish_refs(proj, s, cfg))
     turned = next(ln for ln in prompt.splitlines() if ln.startswith("Tsumugi is seen"))
-    assert turned == "Tsumugi is seen from behind. Tsumugi's two bare hands take the bowl from Sayo, then hold it."
+    assert turned == ("Tsumugi is seen from behind: the back of the head and the hair, no face. "
+                      "Tsumugi's two bare hands take the bowl from Sayo, then hold it.")
     assert "Sayo's two bare hands" not in prompt          # she is seen from the front: her sheet and acting line
     seen = steps.guide_seen(proj, "1-11")
     assert steps.hands_line(proj, s, {**seen, "facing": {"sayo": "back", "tsumugi": "front"}},
