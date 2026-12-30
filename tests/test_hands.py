@@ -101,10 +101,12 @@ def test_the_layout_check_finds_hands_the_words_put_to_work_and_the_3d_leaves_id
     acting = proj.style_bible / "acting.json"
     data = json.loads(acting.read_text(encoding="utf-8"))
     assert not [f for f in lc.check(proj, shots=["1-03", "1-04", "1-09", "1-12"]) if f.stops]
+    data["shots"]["1-16"]["camera"]["framing"] = "ECU"                        # a face with no features in its depth
     data["shots"]["1-09"].pop("actions")                                      # her arms at her sides again
     data["shots"]["1-04"]["actions"] = [{"prop": "mallet", "do": "strike", "at": 1.6}]     # no one swings it
     acting.write_text(json.dumps(data), encoding="utf-8")
     found = {(f.shot, f.kind, f.subject) for f in lc.check(proj, shots=["1-04", "1-09"]) if f.stops}
+    assert [f.kind for f in lc.check(proj, shots=["1-16"]) if f.stops] == ["close"]
     assert {("1-09", "work", "mochi"), ("1-04", "work", "mallet"), ("1-04", "work", "rice")} <= found
     folder = cgi_config.work_dir(proj, cgi_config.settings(proj), "1-12")
     folder.mkdir(parents=True, exist_ok=True)

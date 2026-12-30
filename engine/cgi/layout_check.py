@@ -16,13 +16,15 @@ up) because the words had Sayo hand the bowl over and the 3D had it on the floor
     work     the words have someone's hands do something to a prop (swing the mallet, turn the rice, shape the
              mochi, trace the seam) and no action of the sheet does it: the hands hang at her sides
     framed   the shot frames someone's hands and the 3D camera does not see them
+    close    the shot frames a face closer than CU: a depth guide has no eyes in it, only a smooth round, and the
+             finish makes of it what it likes (1-16's fringe became a tent)
     carry    a prop in someone's hands at the end of a shot is in the next shot of the scene with them, and
              no one holds it there (a held prop is still held across the cut, unless put down)
     views    the camera sees a character from a side her model sheet has no view of (a turnaround's back view,
              say): from there, the finish knows her only by words. A note for the owner, whose sheets they
              are; it does not stop a finish.
 
-"hands", "work", "framed", "unseen" and "carry" stop a finish test before it spends a unit (the layout is
+"hands", "work", "framed", "close", "unseen" and "carry" stop a finish test before it spends a unit (the layout is
 fixed first, in the acting sheet). A finding is accepted, not fixed, when the shot's sheet says how the prop is
 staged instead:
     "layout": {"bowl": "on the table beside her: she only looks at it"}
@@ -38,8 +40,8 @@ from pathlib import Path
 from .acting import direction as dirn
 from .acting import holds
 
-KINDS = ("hands", "work", "framed", "unseen", "carry", "views", "unbuilt")
-STOPS = ("hands", "work", "framed", "unseen", "carry")     # a finish is not worth its units until these are staged
+KINDS = ("hands", "work", "framed", "close", "unseen", "carry", "views", "unbuilt")
+STOPS = ("hands", "work", "framed", "close", "unseen", "carry")     # no finish until these are staged
 SEEN_MIN = 0.0005                        # a prop the camera sees less of than this share is not seen
 ALIASES = {"screen": "shoji"}            # a prop word the 3D builds under another name
 HANDS_MIN = 0.004                        # framed hands that fill less of the frame than this are not shown
@@ -135,6 +137,10 @@ def check_shot(p, shot_id: str, before: str | None = None, seen: dict | None = N
         if (shown or {}).get(who, 0.0) < HANDS_MIN:
             add("framed", who, f"the shot frames {who}'s hands and the 3D camera does not see them: the finish would "
                                f"paint hands of its own, or none")
+    subject = d.camera.subject or (d.characters[0] if len(d.characters) == 1 else "")
+    if d.camera.framing == "ECU" and subject in d.characters:
+        add("close", subject, f"the shot frames {subject}'s face so close that the depth guide has no features left in "
+                              f"it: the finish paints something else there. Frame it CU")
     for prop in d.props:
         kind = ALIASES.get(prop, prop)
         if prop in WORN:

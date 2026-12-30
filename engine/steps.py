@@ -622,6 +622,13 @@ def work_line(p: Project, s: Shot, seen: dict) -> str:
     return " ".join(dict.fromkeys(out))
 
 
+def head_of(box):
+    """A standing figure's box cut to her head and collar, for a shot of her face: shown her full length for one, the
+    finish stood a small whole girl inside the big face the guide gave it (1-16)."""
+    x, y, w, h = box
+    return [x, y, w, round(h * 0.45, 4)] if h > 2 * w else box
+
+
 def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
     """The stills a shot's finish is painted from: its subjects (finish_subjects), at most max_refs. A
     character the render shows must be painted from her sheet. A character sheet is cut to its views for this
@@ -636,12 +643,16 @@ def finish_refs(p: Project, s: Shot, cfg: dict) -> list[Path]:
     facing: dict = way if isinstance(way, dict) else {}
     views = []
     insert = hands_only(p, s)
+    d, _ = _acting(p, s)
+    close = d is not None and d.camera.framing in ("CU", "ECU")
     for r in finish_subjects(p, s):
         who = r.stem.split("_")[0].lower()
         entry = crops.get(r.stem)
         if insert and isinstance(entry, list) and not _is_box(entry):    # hands at work: her figure, for her sleeves
             entry = [v for v in entry if not (isinstance(v, dict) and v.get("match"))]      # and skin, never a face
         boxes = sheet_views(entry, acted.get(who, words), facing.get(who), timed.get(who))
+        if close and who in facing:
+            boxes = [head_of(b) if b else b for b in boxes]
         if boxes:
             views.append([crop_ref(p, r, b) if b else r for b in boxes])
     out = [v[k] for k in range(max((len(v) for v in views), default=0)) for v in views if k < len(v)]
