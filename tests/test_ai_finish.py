@@ -365,6 +365,18 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     assert "rosy cheeks" not in both and "fringe" not in both
 
 
+def test_a_shot_with_nobody_in_it_is_told_the_look_of_a_place(tmp_path):
+    proj = copy_project(tmp_path, scenes=True)
+    cfg = steps.finish_config(proj, "ai_finish_720")
+    for sid, seen, look in (("1-13", {"sky": 0.5, "sea": 0.2, "moon": 0.01}, "style_nobody"),
+                            ("1-05", {"sky": 0.3, "tsumugi": 0.4, "facing": {"tsumugi": "front"}}, "style")):
+        s = proj.shot(sid)
+        folder = cgi_config.work_dir(proj, cgi_config.settings(proj), sid)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{sid}.seen.json").write_text(json.dumps(seen), encoding="utf-8")
+        assert steps.finish_prompt(proj, s, cfg, []).startswith(cfg[look]), sid
+
+
 def test_a_face_close_up_is_painted_from_her_head_not_her_whole_figure():
     assert steps.head_of([0.0, 0.0, 0.32, 1.0]) == [0.0, 0.0, 0.32, 0.45]       # a standing figure's view
     assert steps.head_of([0.8, 0.05, 0.17, 0.28]) == [0.8, 0.05, 0.17, 0.28]    # an expression panel, as it is
