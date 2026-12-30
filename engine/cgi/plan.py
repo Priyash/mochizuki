@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ from .acting import direction as dirn
 from .acting import holds, retarget, timing
 from .acting.capture import Track, resample, smooth
 from .config import by_chapter, settings, work_dir
-from .staging import costume, figure, hands, layout, palette
+from .staging import body, costume, dough, figure, hands, layout, palette
 
 POSTURE_HEAD = {"standing": 0.9, "walking": 0.9, "kneeling": 0.54, "seiza": 0.52}   # eye height / body height
 POSTURE_HANDS = {"standing": 0.55, "walking": 0.55, "kneeling": 0.36, "seiza": 0.34}
@@ -115,6 +116,23 @@ def walk_motion(props: dict, chars: dict, frames: int, fps: int) -> None:
             p[2] += STEP_RISE * abs(math.sin(math.pi * STEPS_A_SECOND * f / fps))
             track.append([round(x, 4) for x in p])
         c["walk"] = track
+        pace = [(b[i] - a[i]) * fps / max(1, frames - 1) for i in range(3)]          # metres a second
+        go = _turned(pace, c["yaw"])
+        speed = math.hypot(go[0], go[1])
+        if c.get("figure") and speed > 0.05:
+            j, H = c["figure"]["joints"], c["figure"]["H"]
+            way = [go[0] / speed, go[1] / speed]
+            stride = speed * 2 / STEPS_A_SECOND
+            c["feet"] = []
+            for f in range(frames):
+                rise = track[f][2] - (a[2] + (b[2] - a[2]) * f / max(1, frames - 1))
+                foot = {}
+                for side, half in (("L", 0.0), ("R", 0.5)):
+                    ahead, up = body.step(f / fps * STEPS_A_SECOND / 2 + half, stride, 0.22 * H)
+                    an = j[f"ankle_{side}"]
+                    foot[side] = [round(an[0] + way[0] * ahead, 4), round(an[1] + way[1] * ahead, 4),
+                                  round(an[2] + up - rise, 4)]
+                c["feet"].append(foot)
         for pr in props.values():
             if any(h.get("who") == c["name"] for h in pr.get("held") or []) and pr.get("motion"):
                 pr["motion"] = [{**m, "at": [round(m["at"][i] + track[f][i] - c["at"][i], 4) for i in range(3)]}
@@ -299,8 +317,8 @@ def mallet_motion(frames: int, fps: int, strikes: list[float]) -> list[dict]:
     a fall on ones that accelerates, the hit held, a small rebound, then a slow lift."""
     up = {"at": [0.26, 0.0, 1.06], "rot": [0, 38, 0]}         # the handle leans towards whoever swings (+X)
     high = {"at": [0.31, 0.0, 1.14], "rot": [0, 30, 0]}
-    hit = {"at": [0.02, 0.0, 0.5], "rot": [0, 72, 0]}
-    rebound = {"at": [0.05, 0.0, 0.57], "rot": [0, 67, 0]}
+    hit = {"at": [-0.04, 0.0, 0.5], "rot": [0, 72, 0]}          # its lower end in the middle of the rice
+    rebound = {"at": [-0.01, 0.0, 0.57], "rot": [0, 67, 0]}
     keys: list[tuple[int, dict, str]] = [(0, up, "ease")]
     for t in sorted(strikes):
         fi = timing.seconds_to_frame(t, fps)
@@ -367,6 +385,11 @@ def swing_motion(props: dict, chars: dict, d, frames: int, fps: int) -> list[str
 MOCHI_AHEAD = 0.05       # a ball of mochi being shaped is held this far ahead of the wrists at rest
 
 
+def _give(k: float) -> list[float]:
+    """A soft ball pressed by `k` of its height, as wide as that makes it: it keeps its volume."""
+    return [round((1 - k) ** -0.5, 4), round((1 - k) ** -0.5, 4), round(1 - k, 4)]
+
+
 def work_motion(props: dict, chars: dict, d, frames: int, fps: int) -> None:
     """What hand work does to its prop: mochi goes round between the palms that shape it; the mound of rice lifts
     and turns over as it is folded; a bowl whose seam is traced turns that seam to the camera's side."""
@@ -378,11 +401,15 @@ def work_motion(props: dict, chars: dict, d, frames: int, fps: int) -> None:
             at = hands.add(hands_point(c), layout.facing_vec(c["yaw"]), MOCHI_AHEAD)
             pr["motion"] = [{"frame": f + 1, "at": [round(x, 4) for x in at],
                              "rot": [0.0, round(6 * math.sin(math.tau * hands.SHAPE_RATE * f / fps), 2),
-                                     round(-120.0 * hands.SHAPE_RATE * f / fps, 2)]} for f in range(frames)]
+                                     round(-120.0 * hands.SHAPE_RATE * f / fps, 2)],
+                             "scale": _give(0.10 * math.sin(2 * math.tau * hands.SHAPE_RATE * f / fps))}
+                            for f in range(frames)]
             pr["at"] = list(at)
         elif a["do"] == "turn":
             rest, base = pr.get("motion"), list(pr["at"])
             t0, t1 = float(a.get("at", 0)), float(a["until"])
+            if a["prop"] == "rice":                        # soft: it folds (rice_work), it is not tipped
+                continue
             away = math.degrees(math.atan2(c["at"][1] - base[1], c["at"][0] - base[0]))
             motion = rest or [{"frame": f + 1, "at": list(base), "rot": [0.0, 0.0, 0.0]} for f in range(frames)]
             for f in range(frames):
@@ -394,6 +421,50 @@ def work_motion(props: dict, chars: dict, d, frames: int, fps: int) -> None:
                 else:
                     motion[f] = {**motion[f], "rot": [0.0, motion[f]["rot"][1], round(away, 2)]}
             pr["motion"] = motion
+
+
+def rice_work(props: dict, chars: dict, d, frames: int, fps: int) -> None:
+    """What the rice in the mortar goes through (staging/dough.py): where the mallet's end is on each frame, as it is
+    staged, and when hands fold it over, and from which side."""
+    rice, mallet = props.get("rice"), props.get("mallet")
+    if rice is None:
+        return
+    touch = dough.contacts(rice["at"], (mallet or {}).get("motion") or [])
+    turns = []
+    for a in d.actions:
+        c = chars.get(a.get("who", ""))
+        if a.get("prop") == "rice" and a.get("do") == "turn" and c is not None:
+            way = hands.norm([c["at"][0] - rice["at"][0], c["at"][1] - rice["at"][1], 0.0], (1.0, 0.0, 0.0))
+            turns.append({"from": float(a.get("at", 0)), "to": float(a["until"]),
+                          "away": [round(way[0], 4), round(way[1], 4)]})
+    if any(touch) or turns:
+        rice["work"] = {"touch": touch, "turns": turns, "frames": frames, "fps": fps}
+
+
+QUAKE = {"lantern": (1.6, 1.1, 0.9), "pampas": (1.3, 3.1, 0.35)}    # what a blow sets moving: degrees, swings a
+                                                                     # second, seconds it takes to die down
+LANTERN_CORD = 0.645     # a hung lantern swings from the top of its cord, this far over its middle
+
+
+def quake(props: dict, d, frames: int, fps: int) -> None:
+    """A blow on the mortar goes through the porch: the lantern on its cord and the grass in its vase stir, and
+    settle. Things already moving, or in someone's hands, keep what they do."""
+    hits = [float(a["at"]) for a in d.actions if a.get("prop") == "mallet" and a.get("do") == "strike"]
+    for name, (deg, rate, dies) in QUAKE.items():
+        pr = props.get(name)
+        if not hits or pr is None or pr.get("motion"):
+            continue
+        at, rot = list(pr["at"]), list(pr.get("rot", [0, 0, 0]))
+        motion = []
+        for f in range(frames):
+            a = sum(deg * math.exp(-(f / fps - t) / dies) * math.sin(math.tau * rate * (f / fps - t))
+                    for t in hits if f / fps >= t)
+            drop = LANTERN_CORD if name == "lantern" else 0.0
+            r = math.radians(a)
+            motion.append({"frame": f + 1, "at": [round(at[0] - drop * math.sin(r), 4), at[1],
+                                                  round(at[2] + drop * (1 - math.cos(r)), 4)],
+                           "rot": [rot[0], round(rot[1] + a, 3), rot[2]]})
+        pr["motion"] = motion
 
 
 def seam_to(props: dict, d, loc: list[float]) -> None:
@@ -666,6 +737,95 @@ def hand_targets(props: dict, c: dict, acts_of: dict, d, f: int, fps: int, side:
     return out
 
 
+REACH_EASY = 0.92        # an arm this much of its length out is as far as it goes before the back comes with it
+BEND_MOST = 36.0
+SWING_BEND = (-8.0, 24.0)                  # her back over a stroke: arched with the mallet up, bowed over the blow
+LEANS = re.compile(r"\bleans?\b|\bleaning\b", re.I)
+
+
+def stretch(fig: dict, bend: float, targets: list) -> float:
+    """The furthest a hand (targets: [(side, wrist, figure space)]) is from its shoulder with her back bowed `bend`
+    degrees, as a share of her arm."""
+    j = fig["joints"]
+    arm = math.dist(j["shoulder_L"], j["elbow_L"]) + math.dist(j["elbow_L"], j["wrist_L"])
+    now = body.joints(j, {"bend": bend}, fig["H"])
+    return max((math.dist(now[f"shoulder_{s}"], at) / arm for s, at in targets), default=0.0)
+
+
+def bow(fig: dict, targets: list, share: float) -> float:
+    """The least bow that brings her hands to their work with her arms no more than `share` of their length out."""
+    return next((float(b) for b in range(0, int(BEND_MOST) + 1, 2) if stretch(fig, b, targets) <= share), BEND_MOST)
+
+
+def body_motion(props: dict, chars: dict, d, frames: int, fps: int) -> None:
+    """The body of everyone in the shot (staging/body.py's channels, a value a frame): it breathes and shifts its
+    weight; the back bows as far as the hands need to reach their work, and turns with a hand that works alone; the
+    one who swings the mallet arches back as it rises and goes down with it, knees giving; whoever a beat says leans
+    towards the other does. c["body"]. An arm that moved on a body that did not was a puppet's."""
+    acts_of: dict[str, list[dict]] = {pr["kind"]: [{**a, "prop": pr["kind"]} for a in pr["held"]]
+                                      for pr in props.values() if pr.get("held")}
+    for c in chars.values():
+        fig = c.get("figure")
+        if not fig:
+            continue
+        rest, H = fig["joints"], fig["H"]
+        seated = fig["posture"] in ("kneeling", "seiza")
+        swings = any(a.get("do") == "strike" and a.get("who") == c["name"] for a in d.actions)
+        phase = (seed_for(d.shot + c["name"]) % 628) / 100.0
+        arm = math.dist(rest["shoulder_L"], rest["elbow_L"]) + math.dist(rest["elbow_L"], rest["wrist_L"])
+        needs: list[list] = []
+        wants, twist, sink = [], [], []
+
+        for f in range(frames):
+            at: list[tuple] = []
+            on: dict[str, float] = {}
+            for side in ("L", "R"):
+                got = [(w, h) for w, h in hand_targets(props, c, acts_of, d, f, fps, side) if w > 0]
+                if got:
+                    w, h = got[-1]
+                    at.append((side, figure.to_local(h["wrist"], c["at"], c["yaw"])))
+                    on[side] = w
+            weight = max(on.values(), default=0.0)
+            bend = bow(fig, at, REACH_EASY) * weight
+            needs.append(at if weight >= 1.0 else [])
+            down = 0.0
+            if swings and at:
+                high = (max(p[2] for _, p in at) - rest["shoulder_L"][2]) / arm
+                down = max(0.0, min(1.0, (0.35 - high) / 1.0))
+                bend = SWING_BEND[0] + (SWING_BEND[1] - SWING_BEND[0]) * down
+            wants.append(bend)
+            sink.append(0.0 if seated else 0.16 * H * down * down)
+            twist.append(6.0 * ((on.get("L", 0.0) < on.get("R", 0.0)) - (on.get("R", 0.0) < on.get("L", 0.0))))
+        bends = body.eased(wants, 5)
+        for f, targets in enumerate(needs):                # the back settles late, but a hand at its work stays there
+            if targets and stretch(fig, bends[f], targets) > 0.985:
+                bends[f] = max(bends[f], bow(fig, targets, 0.98))
+        lean = lean_curve(d, c, chars, frames, fps)
+        slow = [math.sin(math.tau * 0.085 * f / fps + phase) for f in range(frames)]
+        c["body"] = {
+            "bend": [round(b + 0.5 * math.sin(math.tau * 0.13 * f / fps + phase), 3) for f, b in enumerate(bends)],
+            "twist": [round(t + 0.8 * slow[f], 3) for f, t in enumerate(body.eased(twist, 6))],
+            "roll": [round(lean[f] + 0.7 * slow[f], 3) for f in range(frames)],
+            "sink": [round(x, 4) for x in body.eased(sink, 4)],
+            "back": [0.0 if seated else round(0.30 * H * math.sin(math.radians(max(0.0, b))), 4) for b in bends],
+            "breath": [round(0.5 - 0.5 * math.cos(math.tau * 0.27 * f / fps + phase), 3) for f in range(frames)]}
+
+
+def lean_curve(d, c: dict, chars: dict, frames: int, fps: int, degrees: float = 7.0) -> list[float]:
+    """How far someone leans towards the other, degrees a frame, from the beats that say so ("leans a little closer
+    to her grandmother"): eased in over half a second, and kept."""
+    out = [0.0] * frames
+    others = [o for n, o in chars.items() if n != c["name"]]
+    for b in d.beats:
+        if b.who != c["name"] or not others or not LEANS.search(b.action or ""):
+            continue
+        side = figure.to_local(others[0]["at"], c["at"], c["yaw"])[0]       # +X, her left
+        for f in range(frames):
+            out[f] = max(out[f], degrees * _smooth01((f / fps - b.t) / 0.9), key=abs) if side > 0 else \
+                min(out[f], -degrees * _smooth01((f / fps - b.t) / 0.9))
+    return out
+
+
 def arm_motion(props: dict, chars: dict, d, frames: int, fps: int) -> list[str]:
     """The arms and hands of everyone who holds, takes, gives or works a prop, frame by frame: each hand where its
     target is (hand_targets), blended from rest by how far it is on it, and each elbow by two-bone IK
@@ -684,13 +844,22 @@ def arm_motion(props: dict, chars: dict, d, frames: int, fps: int) -> list[str]:
         c = chars[who]
         fig = c["figure"]
         rest = figure.skeleton(c["height"], float(c["look"].get("age", 30)), c["posture"])
+        home_moves = rest["arms"] != "lap"                 # arms that hang go with the shoulders; on her lap, they lie
         arms: dict[str, list[list[float]]] = {"L": [], "R": []}
+        figures = []
+        for f in range(frames):
+            ch = {k: v[f] for k, v in (c.get("body") or {}).items()}
+            seated = fig["posture"] in ("kneeling", "seiza")
+            figures.append(tuple({**fig, "joints": body.joints(fig["joints"], x, fig["H"], seated)}
+                                 for x in (ch, {**ch, "breath": 0.0, "roll": 0.0, "twist": 0.0})))
         turned: dict[str, dict] = {}
         for side in ("L", "R"):
             home, track, pose = hands.at_rest(rest, side), [], "relaxed"
-            el0 = rest["joints"][f"elbow_{side}"]
             for f in range(frames):
-                wrist, along, palm, moved = home["wrist"], home["along"], home["palm"], 0.0
+                fig, still = figures[f]                    # her shoulders are where her back has them now
+                gone = hands.add(still["joints"][f"shoulder_{side}"], rest["joints"][f"shoulder_{side}"], -1.0)
+                wrist = hands.add(home["wrist"], gone) if home_moves else home["wrist"]
+                along, palm, moved = home["along"], home["palm"], 0.0
                 for w, h in hand_targets(props, c, acts_of, d, f, fps, side):
                     if w <= 0:
                         continue
@@ -702,7 +871,7 @@ def arm_motion(props: dict, chars: dict, d, frames: int, fps: int) -> list[str]:
                     palm = hands.lerp(palm, _turned(h["palm"], c["yaw"]), w)
                     pose, moved = h["pose"], max(moved, w)
                 along, palm = hands.square(along, palm)
-                elbow, wrist = (el0, wrist) if moved <= 0 else figure.reach(fig, side, wrist)
+                elbow, wrist = figure.reach(fig, side, wrist)
                 arms[side].append([round(x, 4) for x in (*elbow, *wrist)])
                 track.append([round(x, 4) for x in (*along, *palm)])
             turned[side] = {"pose": pose, "turn": track}
@@ -936,12 +1105,15 @@ def build(p, shot_id: str, preview: bool = False, frames_only: tuple[int, int] |
     held_motion(props, chars, d, frames, fps)              # props in hands go where the hands go
     swing_motion(props, chars, d, frames, fps)             # a mallet someone swings goes with her arms
     work_motion(props, chars, d, frames, fps)
+    rice_work(props, chars, d, frames, fps)
+    quake(props, d, frames, fps)
     pieces = piece_entries(the_set, d, frames)
     cam = camera_entry(cfg, d, the_set, chars, props, pieces, frames, res)
     shot_dir = work_dir(p, cfg, shot_id)
     hidden = cheat_props(props, cam, d, chars)
     presented = present_to_camera(props, chars, cam, d, frames, fps)   # a held prop her body would hide
     seam_to(props, d, cam["keys"][0]["loc"])
+    body_motion(props, chars, d, frames, fps)              # backs that bow to the work, breathe, lean
     arm_motion(props, chars, d, frames, fps)               # arms and hands that hold, take, give and work it
     walk_motion(props, chars, frames, fps)
     # eyelines match across cuts: someone on their mark off screen can still be looked at

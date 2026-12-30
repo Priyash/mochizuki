@@ -18,9 +18,7 @@ modelled one without changing a shot.
 """
 from __future__ import annotations
 
-import importlib.util
 import math
-from pathlib import Path
 
 import bmesh
 import bpy
@@ -29,19 +27,9 @@ from mathutils import Matrix, Vector
 from . import props, toon
 from .keys import ch, key_curve, mix
 
-
-def _staging(module: str):
-    """A module of engine/cgi/staging by its file: Blender's Python has no engine package, and the hands Blender
-    builds must be the ones the plan placed (their size, their fingers' length)."""
-    path = Path(__file__).resolve().parents[2] / "staging" / f"{module}.py"
-    spec = importlib.util.spec_from_file_location(f"cgi_staging_{module}", path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
+_staging = props.staging
 hands = _staging("hands")
+body = _staging("body")
 
 SKIN = {"child": [1.0, 0.84, 0.74], "adult": [1.0, 0.83, 0.73], "old": [0.95, 0.8, 0.71]}
 WHITE = [0.97, 0.97, 0.99]
@@ -420,6 +408,11 @@ def figure(kit: props.Kit, c: dict, frames: int):
     hair_m = kit.mat(f"{name}.hair", lk["hair_colour"])
     kid = band == "child"
 
+    # ---- the skeleton: the skin is made in its bind pose (the arms held away), then weighted to it
+    was = body.bind(fig["joints"], H)
+    j = {k: Vector(v) for k, v in was.items()}
+    rig = Rig(name, was, root)
+
     # ---- the body: jacket with sleeves, trousers, sash, collar, neck, hands, feet
     def r(a, b=None):
         return a * H, (b if b is not None else a) * H
@@ -427,7 +420,6 @@ def figure(kit: props.Kit, c: dict, frames: int):
     verts = [hem, j["pelvis"], j["waist"], j["chest"], j["neck"],
              j["shoulder_L"], j["elbow_L"], j["wrist_L"], j["shoulder_R"], j["elbow_R"], j["wrist_R"]]
     edges = [(0, 1), (1, 2), (2, 3), (3, 4), (3, 5), (5, 6), (6, 7), (3, 8), (8, 9), (9, 10)]
-    moving = c.get("arms")                                  # arms that hold, take and give: built apart, keyed
     if kid:
         radii = [r(0.46, 0.36), r(0.4, 0.31), r(0.36, 0.28), r(0.4, 0.3), r(0.18, 0.16),
                  r(0.15), r(0.125), r(0.13), r(0.15), r(0.125), r(0.13)]
@@ -448,15 +440,12 @@ def figure(kit: props.Kit, c: dict, frames: int):
         flare = 1.0 if t >= 1.0 else 1.15 if sleeve < 0.7 else 1.08       # a roll of cloth, or a wide cuff
         cuffs[sd] = (flare * (radii[ei][0] + (radii[wi][0] - radii[ei][0]) * t),
                      flare * (radii[ei][1] + (radii[wi][1] - radii[ei][1]) * t))
-        if not moving and t < 1.0:
+        if t < 1.0:
             verts[wi] = j[f"elbow_{sd}"] + (j[f"wrist_{sd}"] - j[f"elbow_{sd}"]) * t
             radii[wi] = cuffs[sd]
-    if moving:                                              # the jacket to the shoulders; the sleeves move
-        keep = [0, 1, 2, 3, 4, 5, 8]
-        skin_body(f"{name}.jacket", [verts[i] for i in keep], [(0, 1), (1, 2), (2, 3), (3, 4), (3, 5), (3, 6)],
-                  [radii[i] for i in keep], jacket, root)
-    else:
-        skin_body(f"{name}.jacket", verts, edges, radii, jacket, root)
+    sleeves = [b for s in ("L", "R") for b in (f"upper_{s}", f"fore_{s}")]
+    rig.wear(skin_body(f"{name}.jacket", verts, edges, radii, jacket, root), ["hips", "spine", "chest", *sleeves],
+             {"hips": radii[1][0], "spine": radii[2][0], "chest": radii[3][0], **{b: radii[6][0] for b in sleeves}})
     legs = [
         j["pelvis"] + Vector((0, 0, -0.05 * H)),
         j["hip_L"],
@@ -466,8 +455,8 @@ def figure(kit: props.Kit, c: dict, frames: int):
         j["knee_R"],
         j["ankle_R"],
     ]
-    lr = [r(0.36, 0.28), r(0.2), r(0.16), r(0.125), r(0.2), r(0.16), r(0.125)] if kid else \
-        [r(0.42, 0.31), r(0.23), r(0.17), r(0.13), r(0.23), r(0.17), r(0.13)]
+    lr = [r(0.24, 0.17), r(0.155), r(0.15), r(0.125), r(0.155), r(0.15), r(0.125)] if kid else \
+        [r(0.28, 0.2), r(0.23), r(0.17), r(0.13), r(0.23), r(0.17), r(0.13)]
     if lk.get("robe") and fig["posture"] in ("standing", "walking"):     # a formal kimono: one straight fall of cloth
         floor_z = j["ankle_L"].z + 0.05 * H
         skirt = props.lathe(f"{name}.robe", [(0.0, floor_z), (0.50 * H, floor_z), (0.52 * H, floor_z + 0.1 * H),
@@ -476,47 +465,52 @@ def figure(kit: props.Kit, c: dict, frames: int):
         skirt.scale = (1.0, 0.74, 1.0)
         skirt.location.y = -0.04 * H
         skirt.parent = root
+        rig.wear(skirt, ["hips", "thigh_L", "thigh_R", "shin_L", "shin_R"], {"hips": 0.5 * H}, soft=2.0)
     else:
-        skin_body(f"{name}.trousers", legs, [(0, 1), (1, 2), (2, 3), (0, 4), (4, 5), (5, 6)], lr, trousers, root)
+        low = [b for s in ("L", "R") for b in (f"thigh_{s}", f"shin_{s}")]
+        rig.wear(skin_body(f"{name}.trousers", legs, [(0, 1), (1, 2), (2, 3), (0, 4), (4, 5), (5, 6)], lr, trousers,
+                           root), ["hips", *low], {"hips": lr[0][0], **{b: lr[2][0] for b in low}})
     if lk.get("apron") and fig["posture"] in ("standing", "walking"):   # a work apron, waist to knees
         top_z = j["waist"].z - 0.02 * H
         knee_z = (j["knee_L"].z + j["knee_R"].z) / 2
         drop = max(0.3 * H, top_z - knee_z - 0.1 * H) if fig["posture"] not in ("kneeling", "seiza") else 0.35 * H
-        apron = props.box(f"{name}.apron", (radii[2][0] * 2.1, 0.02 * H, drop), [kit.mat(f"{name}.apron", lk["apron"])],
-                          bevel=0.01 * H)
-        apron.location = (0, j["waist"].y - radii[2][1] * 0.92, top_z - drop / 2)
-        apron.parent = root
+        apron = _cloth(f"{name}.apron", radii[2][0] * 2.04, drop, 0.02 * H, kit.mat(f"{name}.apron", lk["apron"]), root,
+                       wrap=radii[2][1] * 0.8)
+        apron.location = (0, j["waist"].y - radii[2][1] * 1.06, top_z)
+        rig.wear(apron, ["spine", "hips", "thigh_L", "thigh_R"], {"spine": radii[2][0], "hips": radii[1][0]}, soft=2.0)
     belt = props.lathe(f"{name}.sash", [(radii[2][0] * 1.06, -0.07 * H), (radii[2][0] * 1.08, 0.0),
                                         (radii[2][0] * 1.06, 0.07 * H)], [sash], steps=32)
     belt.location = j["waist"] + Vector((0, 0, -0.04 * H))
     belt.scale = (1.0, radii[2][1] / radii[2][0], 1.0)
     belt.parent = root
+    rig.wear(belt, ["hips", "spine"], {})
     collar = props.lathe(f"{name}.collar", [(0.15 * H, -0.03 * H), (0.17 * H, 0.0), (0.15 * H, 0.04 * H)],
                          [kit.mat("collar", WHITE)], steps=28)
     collar.location = j["neck"] + Vector((0, -0.01 * H, -0.02 * H))
     collar.parent = root
-    skin_body(f"{name}.neck", [j["neck"] + Vector((0, 0, -0.05 * H)), j["head_base"]], [(0, 1)],
-              [r(0.12 if kid else 0.095), r(0.11 if kid else 0.09)], skin_m, root, levels=1)
+    rig.wear(collar, ["chest"], {})
+    rig.wear(skin_body(f"{name}.neck", [j["neck"] + Vector((0, 0, -0.05 * H)), j["head_base"]], [(0, 1)],
+                       [r(0.12 if kid else 0.095), r(0.11 if kid else 0.09)], skin_m, root, levels=1),
+             ["neck", "chest"], {})
     for side in ("L", "R"):
         wr, el = j[f"wrist_{side}"], j[f"elbow_{side}"]
-        if moving:
-            _moving_arm(name, side, j, moving[side], radii, jacket, root, frames, shares[side], cuffs[side], skin_m,
-                        band, H)
-        elif shares[side] < 1.0:
+        fore, palm_b = f"fore_{side}", f"hand_{side}"
+        if shares[side] < 1.0:
             cuff = el + (wr - el) * shares[side]
-            _bare_forearm(name, side, cuff - (wr - el).normalized() * 0.05 * H, wr, skin_m, root, H, band)
+            rig.wear(_bare_forearm(name, side, cuff - (wr - el).normalized() * 0.05 * H, wr, skin_m, root, H, band),
+                     [f"upper_{side}", fore, palm_b], {b: 0.09 * H for b in (f"upper_{side}", fore, palm_b)})
         work = (c.get("hands") or {}).get(side)
         hand_ob = _hand(name, side, hands.unit(fig), (work or {}).get("pose", "relaxed"), skin_m, root)
-        _place_hand(hand_ob, moving[side] if moving else None, work, hands.at_rest(fig, side), frames)
+        hand_ob.matrix_basis = Matrix.Translation(wr) @ Matrix(body.bind_hand(side)).to_4x4()
+        rig.wear(hand_ob, [palm_b], {})
         an, toe = j[f"ankle_{side}"], j[f"toe_{side}"]
-        skin_body(f"{name}.foot{side}", [an + Vector((0, 0, 0.03 * H)), toe], [(0, 1)],
-                  [r(0.085, 0.07), r(0.075, 0.05)], white, root, levels=2)
+        rig.wear(skin_body(f"{name}.foot{side}", [an + Vector((0, 0, 0.03 * H)), toe], [(0, 1)],
+                           [r(0.085, 0.07), r(0.075, 0.05)], white, root, levels=2), [f"foot_{side}"], {})
 
     # ---- the head on its neck
     pivot = bpy.data.objects.new(f"{name}.neckpivot", None)
     bpy.context.scene.collection.objects.link(pivot)
-    pivot.location = j["head_base"]
-    pivot.parent = root
+    rig.carry(pivot, "head", j["head_base"])
     hc = Vector(fig["head"]["center"])
     f = FACE[band]
     head = Head(fig["head"]["size"], f["chin"])
@@ -529,9 +523,9 @@ def figure(kit: props.Kit, c: dict, frames: int):
     _face(kit, c, lk, head, head_ob, H, f, frames, band)
     _hair(kit, lk, head, head_ob, hair_m, H, band)
     face = c.get("face", {})
-    key_curve(pivot, "rotation_euler", [-x for x in ch(face, "head.pitch", frames)], index=0)
-    key_curve(pivot, "rotation_euler", ch(face, "head.yaw", frames), index=2)
-    key_curve(pivot, "rotation_euler", ch(face, "head.roll", frames), index=1)
+    look = list(zip(*(ch(face, f"head.{k}", frames) for k in ("pitch", "yaw", "roll"))))
+    home = {s: hands.at_rest(fig, s) for s in ("L", "R")}
+    rig.play([body.deltas(was, *_now(c, f, home, look)) for f in range(max(1, frames))])
     for ob in root.children_recursive:                    # lit and shadowed by the set, but casting no shadow:
         if ob.type == "MESH":                             # a toon face shadowing itself turns to grain
             ob.visible_shadow = False
@@ -599,71 +593,108 @@ def _hand(name: str, side: str, k: float, pose: str, skin_m, parent):
     return ob
 
 
-def _turn_hand(ob, along, palm) -> None:
-    """Turn a hand so its fingers point `along` and its palm faces `palm`."""
-    z, y = hands.square(along, palm)
-    x = hands.cross(y, z)
-    ob.rotation_quaternion = Matrix((x, y, z)).transposed().to_quaternion()
+def _now(c: dict, f: int, home: dict, look: list):
+    """The arguments body.deltas takes for a frame: the joints, the channels, her head's turn, her palms."""
+    now, ch_f, palms = body.at_frame(c, f, home)
+    return now, ch_f, look[f], palms
 
 
-def _place_hand(ob, arm: list | None, hand: dict | None, rest: dict, frames: int) -> None:
-    """Put a hand on its wrist: keyed through the shot where the plan moves it, else at rest."""
-    ob.rotation_mode = "QUATERNION"
-    if not (arm and hand):
-        ob.location = rest["wrist"]
-        _turn_hand(ob, rest["along"], rest["palm"])
-        return
-    last, before = None, None
-    for f in range(min(frames, len(arm))):
-        pose = (tuple(arm[f][3:]), tuple(hand["turn"][f]))
-        if pose == last and f + 1 < frames:
-            continue
-        ob.location = arm[f][3:]
-        _turn_hand(ob, hand["turn"][f][:3], hand["turn"][f][3:])
-        if before is not None and before.dot(ob.rotation_quaternion) < 0:
-            ob.rotation_quaternion.negate()                        # the short way round between keys
-        before = ob.rotation_quaternion.copy()
-        ob.keyframe_insert("location", frame=f + 1)
-        ob.keyframe_insert("rotation_quaternion", frame=f + 1)
-        last = pose
+def _cloth(name: str, wide: float, drop: float, thick: float, mat, parent, wrap: float = 0.0, cols: int = 14,
+           rows: int = 14):
+    """A hanging panel of cloth with enough points to bend, going round the body (`wrap`: how far back its sides are):
+    its origin at the middle of its top edge."""
+    bm = bmesh.new()
+    grid = [[bm.verts.new((wide * (i / cols - 0.5) * (1 + 0.06 * k / rows),
+                          wrap * (1 - math.sqrt(1 - 0.96 * (2 * i / cols - 1) ** 2)), -drop * k / rows))
+             for i in range(cols + 1)] for k in range(rows + 1)]
+    for k in range(rows):
+        for i in range(cols):
+            bm.faces.new((grid[k][i], grid[k + 1][i], grid[k + 1][i + 1], grid[k][i + 1]))
+    ob = _object(name, bm, [mat], parent)
+    solid = ob.modifiers.new("thick", "SOLIDIFY")
+    solid.thickness, solid.offset = thick, 0.0
+    return ob
 
 
-def _moving_arm(name: str, side: str, j: dict, track: list, radii: list, mat, root, frames: int,
-                share: float = 1.0, cuff: tuple[float, float] | None = None, skin_m=None, band: str = "adult",
-                H: float = 0.25):
-    """One arm in two keyed pieces, as the plan's arm track has it ([elbow, wrist] per frame, figure space): the
-    upper sleeve turns at the shoulder, the forearm follows the elbow and turns there. Each piece is built along
-    its own +Z, so a turn of +Z onto the bone poses it. The forearm's sleeve ends at its cuff (`share` of the
-    forearm, `cuff` its radii there) and the bare forearm that follows it is built on it, so it turns with it.
-    The hand is placed on the wrist by itself (_place_hand): it turns at the wrist as its work asks."""
-    k = 5 if side == "L" else 8                            # the sleeve's radii: shoulder, elbow, wrist
-    sh = j[f"shoulder_{side}"]
-    upper = (j[f"elbow_{side}"] - sh).length
-    fore = (j[f"wrist_{side}"] - j[f"elbow_{side}"]).length
-    up_ob = skin_body(f"{name}.sleeve{side}", [Vector((0, 0, 0)), Vector((0, 0, upper))], [(0, 1)],
-                      [radii[k], radii[k + 1]], mat, root)
-    fo_ob = skin_body(f"{name}.forearm{side}", [Vector((0, 0, 0)), Vector((0, 0, fore * share))], [(0, 1)],
-                      [radii[k + 1], cuff if cuff is not None and share < 1.0 else radii[k + 2]], mat, root)
-    if share < 1.0 and skin_m is not None:
-        _bare_forearm(name, side, Vector((0, 0, fore * share - 0.05 * H)), Vector((0, 0, fore)), skin_m, fo_ob, H,
-                      band)
-    for ob in (up_ob, fo_ob):
-        ob.rotation_mode = "QUATERNION"
-    up_ob.location = sh
-    last = None
-    for f in range(min(frames, len(track))):
-        el, wr = Vector(track[f][:3]), Vector(track[f][3:])
-        pose = tuple(round(x, 4) for x in track[f])
-        if pose == last and f + 1 < frames:
-            continue
-        up_ob.rotation_quaternion = (el - sh).to_track_quat("Z", "Y")
-        fo_ob.location = el
-        fo_ob.rotation_quaternion = (wr - el).to_track_quat("Z", "Y")
-        up_ob.keyframe_insert("rotation_quaternion", frame=f + 1)
-        fo_ob.keyframe_insert("location", frame=f + 1)
-        fo_ob.keyframe_insert("rotation_quaternion", frame=f + 1)
-        last = pose
+class Rig:
+    """An armature from staging/body.py's bones, the skins weighted to it, and its keys."""
 
+    def __init__(self, name: str, was: dict, root):
+        data = bpy.data.armatures.new(f"{name}.rig")
+        self.ob = bpy.data.objects.new(f"{name}.rig", data)
+        bpy.context.scene.collection.objects.link(self.ob)
+        self.ob.parent = root
+        self.was = was
+        bpy.context.view_layer.objects.active = self.ob
+        bpy.ops.object.mode_set(mode="EDIT")
+        for bone, (parent, a, b) in body.BONES.items():
+            eb = data.edit_bones.new(bone)
+            eb.head, eb.tail = Vector(was[a]), Vector(was[b])
+            if parent:
+                eb.parent = data.edit_bones[parent]
+        bpy.ops.object.mode_set(mode="OBJECT")
+        self.ob.hide_render = True
+        self.rest = {b.name: b.matrix_local.copy() for b in data.bones}
+
+    def wear(self, ob, bones: list[str], girth: dict[str, float], soft: float = 4.0):
+        """Make `ob` one mesh in the bind pose and weight its points to `bones`: to each by how near it is, for the
+        bone's girth, so cloth between two bones is shared by them and bends. `soft`: lower shares more widely."""
+        bpy.context.view_layer.update()
+        dg = bpy.context.evaluated_depsgraph_get()
+        me = bpy.data.meshes.new_from_object(ob.evaluated_get(dg), depsgraph=dg)
+        ob.modifiers.clear()
+        me.transform(ob.matrix_basis)
+        ob.matrix_basis = Matrix()
+        old, ob.data = ob.data, me
+        bpy.data.meshes.remove(old)
+        for poly in me.polygons:
+            poly.use_smooth = True
+        groups = [ob.vertex_groups.new(name=b) for b in bones]
+        ends = [(Vector(self.was[body.BONES[b][1]]), Vector(self.was[body.BONES[b][2]])) for b in bones]
+        for v in me.vertices:
+            near = []
+            for b, (p, q) in zip(bones, ends):
+                way = q - p
+                t = max(0.0, min(1.0, (v.co - p).dot(way) / max(1e-9, way.length_squared)))
+                near.append((max(1e-4, (v.co - p - way * t).length) / girth.get(b, 0.1)) ** -soft)
+            whole = sum(near)
+            for g, w in zip(groups, near):
+                if w / whole > 0.01:
+                    g.add([v.index], w / whole, "REPLACE")
+        mod = ob.modifiers.new("bones", "ARMATURE")
+        mod.object = self.ob
+        mod.use_deform_preserve_volume = True
+        return ob
+
+    def carry(self, ob, bone: str, at) -> None:
+        """Hang `ob` on a bone, at a point of the bind pose."""
+        b = self.ob.data.bones[bone]
+        ob.parent, ob.parent_type, ob.parent_bone = self.ob, "BONE", bone
+        ob.matrix_parent_inverse = (b.matrix_local @ Matrix.Translation((0.0, b.length, 0.0))).inverted()
+        ob.location = at
+
+    def play(self, moves: list[dict]) -> None:
+        """Key every bone from body.deltas, a frame each, where it changes."""
+        for name, rest in self.rest.items():
+            pb = self.ob.pose.bones[name]
+            pb.rotation_mode = "QUATERNION"
+            parent = body.BONES[name][0]
+            last = before = None
+            for f, bones in enumerate(moves):
+                def posed(n: str, bones=bones):
+                    turn, place = bones[n]
+                    return Matrix.Translation(place) @ Matrix(turn).to_4x4() @ self.rest[n]
+                basis = posed(name) if not parent else self.rest[parent] @ posed(parent).inverted() @ posed(name)
+                loc, rot, _ = (rest.inverted() @ basis).decompose()
+                now = tuple(round(x, 5) for x in (*loc, *rot))
+                if now == last and f + 1 < len(moves):
+                    continue
+                if before is not None and before.dot(rot) < 0:
+                    rot.negate()                               # the short way round between keys
+                last, before = now, rot.copy()
+                pb.location, pb.rotation_quaternion = loc, rot
+                pb.keyframe_insert("location", frame=f + 1)
+                pb.keyframe_insert("rotation_quaternion", frame=f + 1)
 
 
 def _face(kit, c, lk, head: Head, head_ob, H: float, f: dict, frames: int, band: str):

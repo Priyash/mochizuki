@@ -6,14 +6,30 @@ drawing, so chapter 1's bowl has one seam in every shot and chapter 3's has two.
 """
 from __future__ import annotations
 
+import importlib.util
 import math
 import random
+from pathlib import Path
 
 import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
 from . import toon
+
+
+def staging(module: str):
+    """A module of engine/cgi/staging by its file: Blender's Python has no engine package, and the hands Blender
+    builds must be the ones the plan placed (their size, their fingers' length)."""
+    path = Path(__file__).resolve().parents[2] / "staging" / f"{module}.py"
+    spec = importlib.util.spec_from_file_location(f"cgi_staging_{module}", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+dough = staging("dough")
 
 COLOURS = {
     "stone": [0.42, 0.42, 0.44], "wood": [0.36, 0.22, 0.12], "dark_wood": [0.16, 0.1, 0.07],
@@ -110,8 +126,35 @@ def mallet(kit: Kit, **_):
     return _obj("mallet", bm, [kit.mat("wood", texture="wood")])
 
 
-def rice(kit: Kit, **_):
-    return sphere("rice", 0.16, [kit.mat("rice")], scale=(1, 1, 0.42))
+def rice(kit: Kit, work: dict | None = None, **_):
+    """The rice in the mortar, a soft body (staging/dough.py). With `work` (the mallet on each frame, the hands' turns)
+    it has a shape for every frame that differs, each held until the next."""
+    work = work or {}
+    states = dough.states(work.get("frames", 1), work.get("fps", 24), work.get("touch") or [], work.get("turns") or [])
+    me = bpy.data.meshes.new("rice")
+    me.from_pydata(dough.points(states[0]), [], dough.faces())
+    me.validate()
+    me.materials.append(kit.mat("rice"))
+    for poly in me.polygons:
+        poly.use_smooth = True
+    ob = bpy.data.objects.new("rice", me)
+    bpy.context.scene.collection.objects.link(ob)
+    runs: list[list] = []                                       # [state, its first frame, the frame after its last]
+    for f, s in enumerate(states):
+        if runs and runs[-1][0] == s:
+            runs[-1][2] = f + 1
+        else:
+            runs.append([s, f, f + 1])
+    if len(runs) > 1:
+        ob.shape_key_add(name="rest", from_mix=False)
+        for s, first, after in runs[1:]:
+            key = ob.shape_key_add(name=f"f{first}", from_mix=False)
+            for v, co in zip(key.data, dough.points(s)):
+                v.co = co
+            for f, on in ((first - 1, 0.0), (first, 1.0), (after, 0.0)):
+                key.value = on
+                key.keyframe_insert("value", frame=f + 1)
+    return ob
 
 
 def mochi(kit: Kit, radius: float = 0.05, **_):

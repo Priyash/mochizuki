@@ -11,7 +11,7 @@ from engine.cgi import plan as planner
 from engine.cgi.acting import direction as dirn
 from engine.cgi.acting import holds
 from engine.cgi.config import settings, work_dir
-from engine.cgi.staging import figure
+from engine.cgi.staging import body, figure
 
 WORDS = dirn.PROP_WORDS
 
@@ -185,11 +185,13 @@ def test_the_arms_move_with_the_bowl_and_both_hold_it_for_a_moment(proj):
     assert on_bowl("sayo", 3.1, 0.3) and on_bowl("tsumugi", 3.1, 0.3)    # a moment where both have it
     assert on_bowl("tsumugi", 5.0) and not on_bowl("sayo", 5.0)          # the child's after
     rest = figure.skeleton(chars["sayo"]["height"], 78, "standing")["joints"]
-    assert chars["sayo"]["arms"]["L"][-1][3:] == [round(x, 4) for x in rest["wrist_L"]]   # her arms down again
+    assert math.dist(chars["sayo"]["arms"]["L"][-1][3:], rest["wrist_L"]) < 0.03   # her arms down again
     j = chars["sayo"]["figure"]["joints"]
+    still = {s: {"along": [0.0, 0.0, -1.0], "palm": [0.0, 1.0, 0.0]} for s in body.SIDES}
     for f in range(0, pl["frames"], 7):                                  # the bones keep their lengths
         e, w = chars["sayo"]["arms"]["L"][f][:3], chars["sayo"]["arms"]["L"][f][3:]
-        assert abs(math.dist(j["shoulder_L"], e) - math.dist(j["shoulder_L"], j["elbow_L"])) < 0.005
+        shoulder = body.at_frame(chars["sayo"], f, still)[0]["shoulder_L"]        # where her back has it now
+        assert abs(math.dist(shoulder, e) - math.dist(j["shoulder_L"], j["elbow_L"])) < 0.005
         assert abs(math.dist(e, w) - math.dist(j["elbow_L"], j["wrist_L"])) < 0.005
 
 
