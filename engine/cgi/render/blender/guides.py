@@ -117,12 +117,19 @@ def _seen_depths(scene, cam) -> list[float]:
     return zs
 
 
+HEADS = {"mallet": 0.09}     # things known by one end, at their origin: half its height along their own Z, metres
+
+
 def seen(scene, first: int, last: int) -> dict[str, float]:
     """What the camera sees over the shot (its first, middle and last frames): each object's share of the
     frame, by its name before the first dot (tsumugi.back3 is tsumugi), and the sky's (rays that hit
-    nothing). Largest first, to three places."""
+    nothing). Largest first, to three places. Beside them: `heads`, how much of what it sees of a thing is the
+    end the thing is known by (a mallet's head: 0 is a bare handle), and `where` it sees each thing, first and last:
+    [across, down], 0 to 1."""
     cam = scene.camera
     count: dict[str, int] = {}
+    heads: dict[str, int] = {}
+    where: dict[str, list] = {}
     hands: dict[str, int] = {}                        # whose hands it sees, by the parts named <who>.hand<side>
     rays = 0
     for f in sorted({first, (first + last) // 2, last})[:DEPTH_SAMPLES]:
@@ -132,22 +139,32 @@ def seen(scene, first: int, last: int) -> dict[str, float]:
         m = cam.matrix_world
         origin = m.translation
         tr, _, bl, tl = cam.data.view_frame(scene=scene)
+        spots: dict[str, list] = {}
         for i in range(DEPTH_GRID[0]):
             for j in range(DEPTH_GRID[1]):
                 u, v = (i + 0.5) / DEPTH_GRID[0], (j + 0.5) / DEPTH_GRID[1]
                 ray = (m @ (tl + (tr - tl) * u + (bl - tl) * v) - origin).normalized()
-                hit, _, _, _, ob, _ = scene.ray_cast(dg, origin, ray)
+                hit, loc, _, _, ob, _ = scene.ray_cast(dg, origin, ray)
                 name = ob.name.split(".")[0] if hit and ob is not None else "sky"
                 count[name] = count.get(name, 0) + 1
                 if hit and ob is not None and ob.name.split(".")[1:2] in (["handL"], ["handR"]):
                     hands[name] = hands.get(name, 0) + 1
+                if name in HEADS and hit and abs((ob.matrix_world.inverted() @ loc).z) < HEADS[name]:
+                    heads[name] = heads.get(name, 0) + 1
+                if name != "sky":
+                    spots.setdefault(name, []).append((u, v))
                 rays += 1
+        for name, at in spots.items():
+            mid = [round(sum(p[k] for p in at) / len(at), 2) for k in (0, 1)]
+            where[name] = [where.get(name, [mid])[0], mid]
     out: dict = {k: round(n / rays, 3) for k, n in sorted(count.items(), key=lambda kv: -kv[1])} if rays else {}
     turned = facing(scene, sorted({first, (first + last) // 2, last}), [k for k in out if k != "sky"])
     if turned:
         out["facing"] = turned
     if hands:
         out["hands"] = {k: round(n / rays, 4) for k, n in hands.items()}
+    out["heads"] = {k: round(heads.get(k, 0) / count[k], 2) for k in HEADS if k in count}
+    out["where"] = where
     return out
 
 

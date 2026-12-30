@@ -498,7 +498,8 @@
         "angle": "low",
         "lens": 50,
         "move": "tilt",
-        "amount": 4
+        "amount": 2,
+        "side": 1.7
       },
       "actions": [
         {
@@ -506,7 +507,7 @@
           "do": "rise"
         }
       ],
-      "notes": "The moon clears the sea. Score enters."
+      "notes": "The moon clears the sea, alone between the porch post and the pine: no mortar or mallet in the frame. Score enters."
     },
     "1-14": {
       "characters": [
