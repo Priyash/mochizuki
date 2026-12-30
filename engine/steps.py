@@ -775,7 +775,11 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path], window: tupl
         turns = f"Only {' and '.join(cast)}'s hands and arms are in the frame, no face." if cast else ""
     turns = " ".join(x for x in (turns, hands_line(p, s, seen, shown), work_line(p, s, seen)) if x)
     acting = "" if insert else acting_line(p, s, seen, shown, window)
-    return "\n".join(x for x in ((cfg.get("style") or "").strip(), place, light, shot, frame, turns, acting, people)
+    # The look in words about skin and hair says nothing to a shot with nobody in it, and no character's sheet carries
+    # it there: the finish drew 1-13 as flat 2D and 1-10 as a photograph, in one scene of a 3D film.
+    empty = not shown and not insert and not any(c in seen for c in finish_cast(p, s))
+    look = (empty and cfg.get("style_nobody")) or cfg.get("style") or ""
+    return "\n".join(x for x in (look.strip(), place, light, shot, frame, turns, acting, people)
                      if x)
 
 
