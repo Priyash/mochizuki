@@ -333,9 +333,9 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     lines = prompt.splitlines()
     assert lines[0] == cfg["style"] and lines[1] == "On the Noto coast of Japan."   # the look, where we are,
     assert lines[2] == cfg["light"]["1A"]                                               # the scene's light
-    assert lines[3] == s.shot and lines[4] == "In the frame: the sea, the sky."   # her, the who line, says who
+    assert lines[3] == s.shot and lines[4] == cfg["who"]["tsumugi_ch1"]           # who she is, before anything else
     assert lines[5] == "Acting: Tsumugi: a bright, open smile."                   # what her face does,
-    assert lines[6] == cfg["who"]["tsumugi_ch1"] and len(lines) == 7
+    assert lines[6] == "In the frame: the sea, the sky." and len(lines) == 7
     for word in ("farmhouse", "lantern", "terraces", "mortar", "mallet"):  # none of it is in this close-up
         assert word not in prompt
     wide = proj.shot("1-11")
@@ -343,13 +343,13 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.33, "sea": 0.33, "floor": 0.08, "sayo": 0.08,
                                                        "mortar": 0.04, "eaves": 0.04, "lantern": 0.005}))
-    frame = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo")]).splitlines()[4]
+    frame = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo")]).splitlines()[-1]
     assert frame == ("In the frame: the sky, the sea, the wooden porch boards, a plain rough grey granite mortar, "
                      "bare undecorated stone, the eaves and corner posts of the open porch, "
                      "a paper lantern.")                                      # the set's own floor: wood
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.3, "sea": 0.2, "terraces": 0.1, "ridges": 0.01,
                                                        "village": 0.02, "pines": 0.03, "sayo": 0.08}))
-    land = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo")]).splitlines()[4]
+    land = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo")]).splitlines()[-1]
     assert land == ("In the frame: the sky, the sea, small terraced rice paddies of the Noto coast stepping down "
                     "the hillside to the sea, harvested to stubble, earth banks along their curving edges, the far "
                     "mountain range across the bay, layer behind layer, old Noto farmhouses down the slope, glazed "
@@ -358,11 +358,34 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     (folder / "1-11.seen.json").write_text(json.dumps({"sky": 0.4, "sayo": 0.1, "tsumugi": 0.05,
                                                        "facing": {"sayo": "side", "tsumugi": "back"}}))
     both = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo"), proj.ref_path("tsumugi_ch1")])
-    assert both.splitlines()[4:6] == ["In the frame: the sky.",
-                                      "Sayo is seen in profile. Tsumugi is seen from behind: the back of the "
-                                      "head and the hair, no face."]
+    assert both.splitlines()[-1] == "In the frame: the sky."
+    turned = next(x for x in both.splitlines() if x.startswith("Sayo is seen"))
+    assert turned == ("Sayo is seen in profile. Tsumugi is seen from behind: the back of the head and the hair, "
+                      "no face.")
     assert "deeply lined kind face" in both and "a short black bob, an indigo" in both      # her back says no face
     assert "rosy cheeks" not in both and "fringe" not in both
+
+
+def test_a_full_frame_never_pushes_the_people_out_of_the_prompt(tmp_path):
+    """The text model reads 512 tokens: 1-04 with everything in view was longer, and lost who Sayo is."""
+    proj = copy_project(tmp_path, scenes=True)
+    cfg = steps.finish_config(proj, "ai_finish_720")
+    s = proj.shot("1-04")
+    folder = cgi_config.work_dir(proj, cgi_config.settings(proj), "1-04")
+    folder.mkdir(parents=True, exist_ok=True)
+    seen = {"sky": 0.3, "sea": 0.1, "eaves": 0.09, "floor": 0.08, "ridges": 0.05, "sayo": 0.05, "mortar": 0.04,
+            "tsumugi": 0.03, "racks": 0.03, "pampas": 0.03, "mallet": 0.02, "pines": 0.02, "islet": 0.02,
+            "terraces": 0.01, "moon": 0.01, "lantern": 0.01, "rice": 0.01,
+            "facing": {"sayo": "side", "tsumugi": "side"},
+            "where": {"moon": [[0.9, 0.1], [0.9, 0.1]]}, "heads": {"mallet": 0.6}}
+    (folder / "1-04.seen.json").write_text(json.dumps(seen), encoding="utf-8")
+    refs = [proj.ref_path("sayo"), proj.ref_path("tsumugi_ch1")]
+    for prompt in [steps.finish_prompt(proj, s, cfg, refs), *steps.clip_prompts(proj, s, cfg, refs)]:
+        assert steps.units(prompt) <= steps.PROMPT_UNITS
+        assert cfg["who"]["sayo"] in prompt and cfg["who"]["tsumugi_ch1"] in prompt
+        assert prompt.index(cfg["who"]["tsumugi_ch1"]) < prompt.index("In the frame")
+        for kept in ("lantern", "full moon high at the right", "mallet", "rice"):       # what the shot is about stays
+            assert kept in prompt.splitlines()[-1]
 
 
 def test_a_shot_with_nobody_in_it_is_told_the_look_of_a_place(tmp_path):
