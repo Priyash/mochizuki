@@ -409,11 +409,13 @@ def test_a_resting_mallet_is_said_as_its_handle_and_the_moon_with_its_place(tmp_
     """1-13 told of "a mallet with a thick head" where only its handle stood, the finish drew one on the moon."""
     proj = copy_project(tmp_path)
     cfg = steps.finish_config(proj, "ai_finish_720")
-    seen = {"sky": 0.5, "mallet": 0.02, "moon": 0.01, "heads": {"mallet": 0.3},
+    seen = {"sky": 0.5, "mallet": 0.02, "moon": 0.01, "heads": {"mallet": 0.1},
             "where": {"moon": [[0.5, 0.85], [0.5, 0.67]], "mallet": [[0.1, 0.5], [0.1, 0.5]]}}
     said = steps.in_frame(proj, proj.shot("1-13"), cfg, seen, set())
     assert said == ("In the frame: the sky, the long plain wooden handle of a mallet resting head down in the "
                     "mortar, the full moon rising, low in the middle of the picture.")
+    seen["heads"] = {"mallet": 0.5}                         # half its head shows: a block of stone, if it is not said
+    assert "head half sunk in the white rice" in steps.in_frame(proj, proj.shot("1-13"), cfg, seen, set())
     seen["heads"] = {"mallet": 0.9}
     assert "barrel-shaped" in steps.in_frame(proj, proj.shot("1-13"), cfg, seen, set())      # its head shows
     seen["heads"] = {"mallet": 0.3}

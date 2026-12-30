@@ -515,13 +515,13 @@
         "tsumugi"
       ],
       "camera": {
-        "framing": "MS",
+        "framing": "MCU",
         "angle": "behind",
         "subject": "sayo+tsumugi",
         "lens": 35,
         "azimuth": 190,
-        "elevation": -3,
-        "height": 0.1
+        "elevation": -2,
+        "height": 0.05
       },
       "performance": "capture",
       "beats": [
@@ -576,7 +576,7 @@
           "yaw": 142
         }
       },
-      "_why_marks": "They kneel side by side at the porch's edge and face the moon, so the camera close behind them sees their backs and, between and above them, the moon.",
+      "_why_marks": "They kneel side by side at the porch's edge, close behind them the camera: their backs, and the moon between them. Framed above the knee: from this low, folded shins read as bare standing legs.",
       "posture": {
         "sayo": "kneeling",
         "tsumugi": "kneeling"
