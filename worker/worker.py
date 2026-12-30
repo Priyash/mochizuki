@@ -960,6 +960,7 @@ class WanFinish:
         if setting is not None and job.get("people"):
             people = people_masks(inputs / job["people"], 1, w, h, fps)
         dev, made = self.pipe._execution_device, []
+        pad_masks(self.pipe)
         for k in range(int(job["keys"])):
             t0 = time.time()
             kwargs = {"video": guide, "mask": None, "reference_images": refs or None,
@@ -1062,6 +1063,24 @@ class WanFinish:
             info["step_seconds"] = round(sum(secs) / len(secs), 1) if secs else None
             shutil.rmtree(ck.dir, ignore_errors=True)       # the clip is made: its checkpoint has done its work
         return info
+
+
+def pad_masks(pipe) -> None:
+    """Make the pipeline's mask as long as its latents when a clip has fewer latent frames than stills: diffusers takes
+    the stills' blank mask out of the clip's own, so one frame painted from three stills had a mask for one ("Expected
+    size 4 but got size 2")."""
+    import torch  # noqa: PLC0415
+    if getattr(pipe, "_masks_padded", False):
+        return
+    real = pipe.prepare_masks
+
+    def prepare_masks(mask, reference_images=None, generator=None):
+        out = real(mask, reference_images, generator)
+        t = pipe.vae_scale_factor_temporal
+        want = (mask.shape[2] + t - 1) // t + (len(reference_images[0]) if reference_images else 0)
+        short = want - out.shape[2]
+        return out if short <= 0 else torch.cat([torch.zeros_like(out[:, :, :1]).repeat(1, 1, short, 1, 1), out], dim=2)
+    pipe.prepare_masks, pipe._masks_padded = prepare_masks, True
 
 
 def clip_prompt(job: dict, n: int) -> str:
