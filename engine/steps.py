@@ -610,8 +610,7 @@ WORKING = {      # what hands do to a prop (staging/hands.py), as the finish is 
 }
 
 
-POUNDED = ("The rice is one soft, sticky mass: the mallet sinks into it and leaves a deep dent, it bulges round the "
-           "mallet and clings to it as it lifts.")
+POUNDED = "The rice is one soft sticky mass: it dents deep under the mallet, bulges round it and clings as it lifts."
 
 
 def work_line(p: Project, s: Shot, seen: dict) -> str:
@@ -691,11 +690,22 @@ def place_words(where: list) -> str:
     return f"{'rising, ' if v0 - v > 0.08 else ''}{height} {across} of the picture"
 
 
-def in_frame(p: Project, s: Shot, cfg: dict, seen: dict, people: set[str]) -> str:
+PROMPT_UNITS = 385        # words and marks the finish reads of a prompt: its text model stops at 512 tokens, about
+                          # 1.3 to a word, and what comes after is never seen
+
+
+def units(text: str) -> int:
+    """How long a prompt is, in words and marks."""
+    return len(re.findall(r"\w+|[^\w\s]", text))
+
+
+def in_frame(p: Project, s: Shot, cfg: dict, seen: dict, people: set[str], room: int | None = None) -> str:
     """The things the camera sees, largest first, in engines.ai_finish.things' words (a set piece's own
     material first: floor.snow), leaving out the people the prompt already describes. A thing whose head is hidden
     is said by what shows (mallet.handle): told of a mallet's thick head where only its handle stood in the guide,
-    the finish put one on the rising moon. The moon is said with its place, for the same reason."""
+    the finish put one on the rising moon. The moon is said with its place, for the same reason.
+    room: the words left for it (PROMPT_UNITS). Over that, the longest descriptions are cut to their first clause,
+    then the smallest things go, but not the moon, the lantern or what hands are using."""
     things = cfg.get("things") or {}
     scene = p.scene_of(s)[0] or ""
     from .cgi.plan import set_for  # noqa: PLC0415 - the 3D pipeline's sets
@@ -709,10 +719,24 @@ def in_frame(p: Project, s: Shot, cfg: dict, seen: dict, people: set[str]) -> st
         say = things.get(f"{name}.{part}") or things.get(name) or name.replace("_", " ")
         return f"{say} {place_words(where[name])}" if name in PLACED and name in where else say
 
-    said = [words(name) for name, share in seen.items()
-            if isinstance(share, (int, float)) and share >= SEEN_MIN and name not in people]
-    said = list(dict.fromkeys(said))
-    return f"In the frame: {', '.join(said)}." if said else ""
+    say = {name: words(name) for name, share in seen.items()
+           if isinstance(share, (int, float)) and share >= SEEN_MIN and name not in people}
+
+    def line() -> str:
+        return f"In the frame: {', '.join(dict.fromkeys(say.values()))}." if say else ""
+
+    if room is not None:
+        for name in sorted(say, key=lambda n: -units(say[n])):
+            if units(line()) <= room:
+                break
+            first = say[name].split(", ")[0]
+            say[name] = f"{first} {place_words(where[name])}" if name in PLACED and name in where and \
+                not first.endswith("picture") else first
+        for name in [n for n in reversed(say) if n not in used and n not in (*PLACED, "lantern")]:
+            if units(line()) <= room:
+                break
+            del say[name]
+    return line()
 
 
 FINISH_OVERLAP = 5         # frames a chained finish clip shares with the one before (worker.FINISH_OVERLAP)
@@ -762,7 +786,6 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path], window: tupl
     light = (cfg.get("light") or {}).get(scene, "")
     place = (cfg.get("place") or {}).get(scene, "")
     shown = {n.split("_")[0] for n in names if n in who}
-    frame = in_frame(p, s, cfg, seen, shown)
     facing = seen.get("facing")
     turned: dict[str, str] = facing if isinstance(facing, dict) else {}
     people = "\n".join(from_behind(who[n]) if turned.get(n.split("_")[0]) == "back" else who[n]
@@ -779,8 +802,11 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path], window: tupl
     # it there: the finish drew 1-13 as flat 2D and 1-10 as a photograph, in one scene of a 3D film.
     empty = not shown and not insert and not any(c in seen for c in finish_cast(p, s))
     look = (empty and cfg.get("style_nobody")) or cfg.get("style") or ""
-    return "\n".join(x for x in (look.strip(), place, light, shot, frame, turns, acting, people)
-                     if x)
+    # Who they are comes before what is round them. It came last, and once the frame was full the end was past what
+    # the text model reads: a Sayo with no "grandmother, silver hair" came out young and dark (1-04, 30 Dec).
+    said = [x for x in (look.strip(), place, light, shot, people, turns, acting) if x]
+    frame = in_frame(p, s, cfg, seen, shown, room=max(0, PROMPT_UNITS - units("\n".join(said))))
+    return "\n".join([*said, frame] if frame else said)
 
 
 def _finish_key(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH, control: str | None = None) -> str:
