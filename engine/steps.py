@@ -678,7 +678,8 @@ def guide_seen(p: Project, shot_id: str) -> dict:
         return {}
 
 
-HEAD_MIN = 0.6            # a thing at rest that shows less than this of its head (guides.HEADS) is said as a handle
+HEAD_MIN = 0.6            # a thing at rest that shows less than this of its head (guides.HEADS) is said as it rests,
+HANDLE_ONLY = 0.15        # and one that shows next to none of it as a handle
 PLACED = ("moon",)        # what the finish is told the place of: a pale disc in the depth guide can be anything
 
 
@@ -715,7 +716,8 @@ def in_frame(p: Project, s: Shot, cfg: dict, seen: dict, people: set[str], room:
     used = {a.get("prop") for a in d.actions} if d is not None else set()       # swung, it is seen whole in turn
 
     def words(name: str) -> str:
-        part = "handle" if name not in used and heads.get(name, 1.0) < HEAD_MIN else material.get(name)
+        head = 1.0 if name in used else heads.get(name, 1.0)
+        part = "handle" if head < HANDLE_ONLY else "rest" if head < HEAD_MIN else material.get(name)
         say = things.get(f"{name}.{part}") or things.get(name) or name.replace("_", " ")
         return f"{say} {place_words(where[name])}" if name in PLACED and name in where else say
 
