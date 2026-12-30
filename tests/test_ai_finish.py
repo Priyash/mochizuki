@@ -359,8 +359,9 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
                                                        "facing": {"sayo": "side", "tsumugi": "back"}}))
     both = steps.finish_prompt(proj, wide, cfg, [proj.ref_path("sayo"), proj.ref_path("tsumugi_ch1")])
     assert both.splitlines()[-1] == "In the frame: the sky."
-    assert [x for x in both.splitlines() if x.startswith("Sayo is seen")] == ["Sayo is seen in profile. Tsumugi is seen from behind: the back of the "
-                                      "head and the hair, no face."]
+    turned = next(x for x in both.splitlines() if x.startswith("Sayo is seen"))
+    assert turned == ("Sayo is seen in profile. Tsumugi is seen from behind: the back of the head and the hair, "
+                      "no face.")
     assert "deeply lined kind face" in both and "a short black bob, an indigo" in both      # her back says no face
     assert "rosy cheeks" not in both and "fringe" not in both
 
