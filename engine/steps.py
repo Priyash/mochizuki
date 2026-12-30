@@ -610,6 +610,10 @@ WORKING = {      # what hands do to a prop (staging/hands.py), as the finish is 
 }
 
 
+POUNDED = ("The rice is one soft, sticky mass: the mallet sinks into it and leaves a deep dent, it bulges round the "
+           "mallet and clings to it as it lifts.")
+
+
 def work_line(p: Project, s: Shot, seen: dict) -> str:
     """What working hands do (the acting sheet's strike by someone, turn, shape and trace), said for the props the
     camera sees: the 3D shows the hands doing it, and the words say the same."""
@@ -619,6 +623,8 @@ def work_line(p: Project, s: Shot, seen: dict) -> str:
     out = [WORKING[a["do"]].format(who=a["who"].title(), thing=f"the {a['prop'].replace('_', ' ')}")
            for a in d.actions if a.get("do") in WORKING and a.get("who")
            and isinstance(seen.get(a.get("prop")), (int, float)) and seen[a["prop"]] > 0]
+    if any(a.get("do") == "strike" for a in d.actions) and isinstance(seen.get("rice"), (int, float)) and seen["rice"]:
+        out.append(POUNDED)
     return " ".join(dict.fromkeys(out))
 
 

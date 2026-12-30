@@ -248,6 +248,15 @@ expression sheet, and the animation director corrects faces in nearly every cut.
   between the palms) and `trace` (a fingertip along the bowl's seam, the seam turned to the camera). The layout check
   stops a finish whose words have hands at work that no action does (`work`), or whose framed hands the camera does not
   see (`framed`).
+* **A skeleton under one skin.** `staging/body.py` decides every joint of a figure on every frame: the back bows as far
+  as the hands need to reach, arches and drops through a swing (the knees give, the feet stay), turns, leans towards
+  whoever a beat says ("leans a little closer"), breathes and shifts its weight; someone who walks steps. The renderer
+  builds an armature from its bones, makes the clothes one mesh in a bind pose and weights them to it (`anime.Rig`),
+  so a sleeve bends at the elbow. A model from VRoid keeps its own skeleton.
+* **Rice that gives.** `staging/dough.py` is the rice in the mortar as a soft body: from where the mallet's end is on
+  each frame, as staged, it is pressed, bulges round the blow, clings to the mallet as it lifts and keeps the print
+  until hands fold it over. The renderer gives it a mesh for each frame that differs. A blow also stirs the lantern on
+  its cord and the grass in its vase (`plan.quake`), and mochi gives between the palms.
 * **The camera's own numbers.** A sheet's camera may give `frame` (metres the frame's height holds), `azimuth`,
   `elevation`, and for a view of the place `height` and `side`, where a word is not enough.
 * **Each clip its own acting.** A finish longer than 81 frames is painted in clips; each is told only the beats it plays

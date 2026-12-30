@@ -132,13 +132,16 @@ def animate(ob, motion: list, frame0: int = 1) -> None:
     """Per-frame location/rotation (degrees) from the plan; keys only where the pose changes."""
     last = None
     for m in motion:
-        pose = (tuple(m["at"]), tuple(m.get("rot", (0, 0, 0))))
+        pose = (tuple(m["at"]), tuple(m.get("rot", (0, 0, 0))), tuple(m.get("scale", ())))
         if pose == last:
             continue
         ob.location = m["at"]
         ob.rotation_euler = [math.radians(r) for r in m.get("rot", (0, 0, 0))]
         ob.keyframe_insert("location", frame=m["frame"] + frame0 - 1)
         ob.keyframe_insert("rotation_euler", frame=m["frame"] + frame0 - 1)
+        if m.get("scale"):
+            ob.scale = m["scale"]
+            ob.keyframe_insert("scale", frame=m["frame"] + frame0 - 1)
         last = pose
 
 
