@@ -914,6 +914,10 @@ def finish_spec(p: Project, s: Shot, idx: int, clip: Path, engine: str = FINISH,
     people = people_clip(p, s.id, clip)
     if people is not None:                           # where the people are: the worker holds the 3D on the rest
         spec["people"] = p.rel(people)
+    if cfg.get("colour_start") is not None:          # the 3D's own colours, for the finish to start from
+        render = clip.with_name(f"{clip.name.split('.')[0]}.mp4")
+        if render.exists():
+            spec["colours"] = p.rel(render)
     key = key_frame(p, s.id)
     if key is not None:                              # its approved first frame: who is who is settled there
         spec["first"] = p.rel(key)
