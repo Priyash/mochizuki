@@ -858,6 +858,7 @@ def save_embeds(model: str, embeds: dict) -> None:
                      lambda p, e=e: torch.save(e, p))
 
 
+KEY_CLIP = 17        # frames painted for a key frame made from stills: five latent frames to their three
 FINISH_OVERLAP = 5   # frames a chained finish clip takes from the one before: a latent frame of 1, then one of 4
 
 
@@ -953,22 +954,27 @@ class WanFinish:
         import numpy as np  # noqa: PLC0415
         torch, c = self.torch, self.cfg
         w, h, fps = c["width"], c["height"], c["fps"]
-        guide = guide_frames(inputs / job["control"], 1, w, h, fps)
-        refs = [letterbox(inputs / r, w, h) for r in job.get("refs", [])[: int(c.get("max_refs", 2))]]
+        stills = [letterbox(inputs / r, w, h) for r in job.get("refs", [])[: int(c.get("max_refs", 2))]]
         setting = c.get("set_conditioning_scale")
-        people = None
-        if setting is not None and job.get("people"):
-            people = people_masks(inputs / job["people"], 1, w, h, fps)
-        dev, made = self.pipe._execution_device, []
+        dev, made, ways = self.pipe._execution_device, [], []
         pad_masks(self.pipe)
         for k in range(int(job["keys"])):
             t0 = time.time()
+            # Three stills beside one frame are three quarters of what the model sees: it pasted the sheets' figures
+            # over the 3D (1-12: a whole girl in the bowl). So by turns from the words alone, one frame, and from
+            # the stills with a short clip to outweigh them, of which the first frame is kept.
+            refs = stills if k % 2 and c.get("key_stills", 1) else []       # key_stills=0: words alone (short of time)
+            n = KEY_CLIP if refs else 1
+            guide = guide_frames(inputs / job["control"], n, w, h, fps)
+            people = None
+            if setting is not None and job.get("people"):
+                people = people_masks(inputs / job["people"], n, w, h, fps)
             kwargs = {"video": guide, "mask": None, "reference_images": refs or None,
                       "prompt_embeds": self.embeds[clip_prompt(job, 0)].to(dev),
                       "negative_prompt_embeds": self.embeds[self.negative].to(dev),
-                      "height": h, "width": w, "num_frames": 1, "num_inference_steps": int(c.get("steps", 30)),
+                      "height": h, "width": w, "num_frames": n, "num_inference_steps": int(c.get("steps", 30)),
                       "guidance_scale": c.get("guidance_scale", 5.0),
-                      "conditioning_scale": vace_scale(self.pipe, 1, len(refs), w, h, c.get("conditioning_scale", 1.0),
+                      "conditioning_scale": vace_scale(self.pipe, n, len(refs), w, h, c.get("conditioning_scale", 1.0),
                                                        job.get("ref_scales") or c.get("ref_conditioning_scale"),
                                                        setting, people),
                       "generator": torch.Generator("cpu").manual_seed(seed_for(job["key"]) + k), "output_type": "np"}
@@ -976,9 +982,11 @@ class WanFinish:
                 video = self.pipe(**kwargs).frames[0]
             check_not_blank(video, "key frame")
             made.append((np.clip(video[:1], 0, 1) * 255).round().astype("uint8"))
-            log(f"{job['key']}: key frame {k + 1}/{job['keys']} in {time.time() - t0:.0f} s")
+            ways.append("stills" if refs else "words")
+            log(f"{job['key']}: key frame {k + 1}/{job['keys']} from {ways[-1]} in {time.time() - t0:.0f} s")
         write_video(np.concatenate(made, axis=0), out, 1, crf=4)
-        return {"frames": len(made), "fps": 1, "width": w, "height": h, "seed": seed_for(job["key"]), "refs": len(refs)}
+        return {"frames": len(made), "fps": 1, "width": w, "height": h, "seed": seed_for(job["key"]),
+                "refs": len(stills), "ways": ways}
 
     def run(self, job: dict, inputs: Path, out: Path) -> dict:
         import numpy as np  # noqa: PLC0415

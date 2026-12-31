@@ -246,6 +246,9 @@ def test_a_finish_is_painted_from_everyone_in_its_render(tmp_path):
     assert steps.finish_cast(proj, hands) == ["tsumugi"]                       # her hands, in her sleeves
     cfg = steps.finish_config(proj)
     assert [r.name.split(".")[0] for r in steps.finish_refs(proj, hands, cfg)] == ["tsumugi_ch1"]   # no face: hands
+    girl = steps.hands_words(cfg["who"]["tsumugi_ch1"])        # her sleeves, not her face or hair
+    assert girl.startswith("Tsumugi, a seven-year-old girl: an indigo sashiko-stitched cotton jacket with wide")
+    assert steps.hands_words(cfg["who"]["sayo"]).startswith("Sayo, a grandmother in her seventies: a plain faded")
     s = proj.shot("1-11")                                     # "Two-shot: Sayo hands her the bowl"
     assert steps.finish_cast(proj, s) == ["sayo", "tsumugi"]
     assert [r.name.split(".")[0] for r in steps.finish_refs(proj, s, cfg)] == ["sayo", "tsumugi_ch1"]
