@@ -77,10 +77,15 @@ def test_a_finish_ships_the_people_pass_rendered_with_its_guide(tmp_path):
     assert steps.people_clip(proj, SHOT, clip) == people
     spec = steps.finish_spec(proj, proj.shot(SHOT), 0, clip)
     assert spec["people"] == proj.rel(people)
+    render = clip.with_name(f"{SHOT}.mp4")          # and its colours, when it starts from them
+    render.write_bytes(clip.read_bytes())
+    assert "colours" not in spec
+    proj.config["engines"]["ai_finish"]["colour_start"] = 0.95
     built, res = _finished(proj, led)
     data = sched.batch_dir(proj, built["batch"]) / "dataset"
     job = json.loads((data / "manifest.json").read_text())["jobs"][0]
     assert job["people"].endswith(f"{SHOT}.people.mp4") and (data / job["people"]).exists()
+    assert job["colours"].endswith(f"{SHOT}.mp4") and (data / job["colours"]).exists()
     assert res["made"] == 1, res
     old = time.time() - 7200                                                   # another, older render's mask
     os.utime(people, (old, old))

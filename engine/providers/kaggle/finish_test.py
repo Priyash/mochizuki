@@ -254,6 +254,7 @@ def _part_archives(folder: Path, data: Path, jobs: list[dict]) -> list[Path]:
         with tarfile.open(tgz, "w:gz") as t:
             t.add(m, arcname="manifest.json")
             for name in sorted({x for j in own for x in (j.get("control"), j.get("people"), j.get("first"),
+                                                             j.get("colours"),
                                                              *(j.get("refs") or []))
                                 if x}):
                 t.add(data / name, arcname=name)

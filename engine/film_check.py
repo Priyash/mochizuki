@@ -156,6 +156,9 @@ def _finish_problems(engines: dict) -> list[str]:
             v = fin.get(key)
             if v is not None and not (_number(v) and 0 < v <= 2):
                 out.append(f"{where}.{key}: must be null (as conditioning_scale) or a number above 0, at most 2")
+        v = fin.get("colour_start")
+        if v is not None and not (_number(v) and 0 < v < 1):
+            out.append(f"{where}.colour_start: must be null (from noise alone) or a share of noise between 0 and 1")
         for key in ("crops", "who"):
             if key in fin and not isinstance(fin[key], dict):
                 out.append(f"{where}.{key}: must map reference still names to values")

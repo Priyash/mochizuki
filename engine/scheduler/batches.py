@@ -95,7 +95,7 @@ def pack(p: Project, specs: list[dict], work: Path, head: dict) -> list[dict]:
         job = dict(spec)
         if spec.get("refs"):
             job["refs"] = [ship(r) for r in spec["refs"]]
-        for field in ("image", "source", "control", "people", "first"):   # the AI finish's guide, mask, key frame
+        for field in ("image", "source", "control", "people", "first", "colours"):   # the AI finish's guide and co.
             if spec.get(field):
                 job[field] = ship(spec[field])
         jobs.append(job)

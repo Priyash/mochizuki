@@ -966,6 +966,7 @@ class WanFinish:
             refs = stills if k % 2 and c.get("key_stills", 1) else []       # key_stills=0: words alone (short of time)
             n = KEY_CLIP if refs else 1
             guide = guide_frames(inputs / job["control"], n, w, h, fps)
+            colours = guide_frames(inputs / job["colours"], n, w, h, fps) if job.get("colours") else None
             people = None
             if setting is not None and job.get("people"):
                 people = people_masks(inputs / job["people"], n, w, h, fps)
@@ -978,7 +979,7 @@ class WanFinish:
                                                        job.get("ref_scales") or c.get("ref_conditioning_scale"),
                                                        setting, people),
                       "generator": torch.Generator("cpu").manual_seed(seed_for(job["key"]) + k), "output_type": "np"}
-            with torch.inference_mode():
+            with torch.inference_mode(), colours_first(self.pipe, colours, c.get("colour_start")):
                 video = self.pipe(**kwargs).frames[0]
             check_not_blank(video, "key frame")
             made.append((np.clip(video[:1], 0, 1) * 255).round().astype("uint8"))
@@ -986,7 +987,7 @@ class WanFinish:
             log(f"{job['key']}: key frame {k + 1}/{job['keys']} from {ways[-1]} in {time.time() - t0:.0f} s")
         write_video(np.concatenate(made, axis=0), out, 1, crf=4)
         return {"frames": len(made), "fps": 1, "width": w, "height": h, "seed": seed_for(job["key"]),
-                "refs": len(stills), "ways": ways}
+                "refs": len(stills), "ways": ways, **({"colour_start": c.get("colour_start")} if colours else {})}
 
     def run(self, job: dict, inputs: Path, out: Path) -> dict:
         import numpy as np  # noqa: PLC0415
@@ -1016,6 +1017,12 @@ class WanFinish:
                                                    held, bool(people), job.get("first")],
                                                   sort_keys=True).encode()).hexdigest()[:16]
             ck = Checkpoint(RESUME_DIR, job["key"], fingerprint)
+        colours = None
+        if job.get("colours") and c.get("colour_start") is not None:
+            if ck is None:
+                colours = guide_frames(inputs / job["colours"], total, w, h, fps)
+            else:
+                log(f"{job['key']}: a resumable finish starts from noise alone, not from the 3D's colours")
         clips, start, prev, heads = [], 0, None, []
         keep, paint = _plain(w, h, 0), _plain(w, h, 255)           # VACE's mask: black is kept, white painted
         for n, frames in enumerate(segs):
@@ -1040,7 +1047,11 @@ class WanFinish:
                                                            people[start:start + frames] if people else None),
                           "generator": torch.Generator("cpu").manual_seed(seed_for(job["key"]) + n),
                           "output_type": "np"}
-                with torch.inference_mode():
+                under = None
+                if colours is not None:          # the frames kept as they are, then the 3D's
+                    kept = 0 if mask is None else sum(m is keep for m in mask)
+                    under = frames_in[:kept] + colours[start + kept:start + frames]
+                with torch.inference_mode(), colours_first(self.pipe, under, c.get("colour_start")):
                     res = run_resumable(self.pipe, kwargs, ck, n, len(segs), steps) if ck else self.pipe(**kwargs)
                 video = res.frames[0]
                 check_not_blank(video, "finish")
@@ -1063,6 +1074,8 @@ class WanFinish:
         if refs and held["sheets"] is not None:
             info["ref_conditioning_scale"] = still_scales(held["sheets"], len(refs), float(held["guide"])) \
                 if isinstance(held["sheets"], (list, tuple)) else float(held["sheets"])
+        if colours is not None:
+            info["colour_start"] = float(c["colour_start"])
         if people:
             info["set_conditioning_scale"] = float(held["setting"])
             info["people_share"] = round(float(np.mean([m.mean() for m in people])), 3)
@@ -1089,6 +1102,54 @@ def pad_masks(pipe) -> None:
         short = want - out.shape[2]
         return out if short <= 0 else torch.cat([torch.zeros_like(out[:, :, :1]).repeat(1, 1, short, 1, 1), out], dim=2)
     pipe.prepare_masks, pipe._masks_padded = prepare_masks, True
+
+
+@contextlib.contextmanager
+def colours_first(pipe, frames: list | None, start: float | None):
+    """Paint from the 3D's own colours instead of from noise alone: the call's first latents are the render's frames
+    with noise over them at `start` (0 to 1, the share of noise; the steps noisier than it are left out).
+
+    The guide is depth: grey. It says where a figure stands, not that she is the one in indigo with silver hair, nor
+    that the pale shape is a lit lantern, so each painting was a throw of the dice (1-04: the girl swung the mallet;
+    the lantern became corn cobs). A colour script goes to a studio's painters with the layout; this is ours. At
+    about 0.94 only the broad colours are left, so the 3D's flat shading and outlines are painted over.
+    frames None or start None: as before. The stills' latents, before the clip's, start from the stills."""
+    if not frames or start is None:
+        yield
+        return
+    import torch  # noqa: PLC0415
+    sched, begin, told = pipe.scheduler, {}, {}
+    set_timesteps, video_latents, first_latents = sched.set_timesteps, pipe.prepare_video_latents, pipe.prepare_latents
+
+    def timesteps(*a, **k):
+        set_timesteps(*a, **k)
+        n = len(sched.timesteps)
+        i = next((i for i, s in enumerate(sched.sigmas[:n]) if float(s) <= float(start) + 1e-4), n - 1)
+        sched.timesteps, sched.sigmas = sched.timesteps[i:], sched.sigmas[i:]
+        sched.num_inference_steps = n - i
+        begin["sigma"] = float(sched.sigmas[0])
+
+    def conditioning(video, mask, reference_images=None, generator=None, device=None):
+        told.update(stills=reference_images, device=device)
+        return video_latents(video, mask, reference_images, generator, device)
+
+    def latents(*a, **k):
+        noise = first_latents(*a, **k)
+        h, w = noise.shape[-2] * pipe.vae_scale_factor_spatial, noise.shape[-1] * pipe.vae_scale_factor_spatial
+        video = pipe.video_processor.preprocess_video(frames, h, w).to(told["device"], torch.float32)
+        clean = video_latents(video, torch.zeros_like(video), told["stills"], None, told["device"])
+        clean = clean[:, : noise.shape[1]].to(noise)       # nothing masked: the first half is the pictures as they are
+        if clean.shape != noise.shape:
+            raise ValueError(f"the render's colours are {tuple(clean.shape)}, the clip's latents {tuple(noise.shape)}")
+        s = begin["sigma"]
+        return s * noise + (1.0 - s) * clean
+    sched.set_timesteps, pipe.prepare_video_latents, pipe.prepare_latents = timesteps, conditioning, latents
+    try:
+        yield
+    finally:
+        sched.__dict__.pop("set_timesteps", None)
+        for name in ("prepare_video_latents", "prepare_latents"):
+            pipe.__dict__.pop(name, None)
 
 
 def clip_prompt(job: dict, n: int) -> str:
