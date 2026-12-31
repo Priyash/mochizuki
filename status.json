@@ -19,9 +19,9 @@
  },
  "kaggle_check": {
   "ok": true,
-  "output": "resource,used,remaining,total,refreshAt\nGPU,29.29h,0.71h,30.00h,2027-01-02T00:00:00+00:00\nTPU,0.00h,20.00h,20.00h,2027-01-02T00:00:00+00:00",
+  "output": "resource,used,remaining,total,refreshAt\nGPU,29.66h,0.34h,30.00h,2027-01-02T00:00:00+00:00\nTPU,0.00h,20.00h,20.00h,2027-01-02T00:00:00+00:00",
   "datasets list --mine": "0: ref                         title                   size  lastUpdated                 downloadCount  voteCount  usabilityRating  \n--------------------------  ----------------  ----------  --------------------------  -------------  ---------  ---------------  \npriyash11/mochizuki-inputs  mochizuki-inputs       14291  2026-11-26 10:54:59.487000              0          0  0.125",
-  "kernels list --mine": "0:    author     lastRunTime                 totalVotes  \n---------------------------------  -----------------------  ---------  --------------------------  ----------  \npriyash11/mochizuki-finish-test-b  mochizuki-finish-test-b  Priyash11  2026-12-30 14:41:21.690000           0  \npriyash11/mochizuki-finish-test    mochizuki-finish-test    Priyash11  2026-12-30 22:12:11.830000           0  \npriyash11/mochizuki-worker         mochizuki-worker         Priyash11  2026-11-27 20:21:39.747000           0",
+  "kernels list --mine": "0:    author     lastRunTime                 totalVotes  \n---------------------------------  -----------------------  ---------  --------------------------  ----------  \npriyash11/mochizuki-finish-test-b  mochizuki-finish-test-b  Priyash11  2026-12-30 14:41:21.690000           0  \npriyash11/mochizuki-finish-test    mochizuki-finish-test    Priyash11  2026-12-31 01:18:20.493000           0  \npriyash11/mochizuki-worker         mochizuki-worker         Priyash11  2026-11-27 20:21:39.747000           0",
   "config view": "0: Configuration values from /home/runner/.config/kaggle\n- username: priyash11\n- auth_method: ACCESS_TOKEN\n- path: None\n- proxy: None\n- competition: None"
  },
  "uploaded": 0,
