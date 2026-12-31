@@ -280,7 +280,7 @@ def test_a_shots_first_frame_is_painted_several_ways_and_the_shot_goes_on_from_t
         Image.fromarray(np.full((48, 32, 3), 60 * n, "uint8")).save(tmp_path / f"ref{n}.png")
     cfg["max_refs"] = 3
     info = e.run({**job, "keys": 3, "refs": ["ref0.png", "ref1.png", "ref2.png"]}, tmp_path, tmp_path / "keys.mp4")
-    assert info["refs"] == 3
+    assert info["refs"] == 3 and info["ways"] == ["words", "stills", "words"]
     stills, fps = made["keys.mp4"]
     assert info["frames"] == 3 and stills.shape == (3, 32, 32, 3) and fps == 1
     assert (stills[0] != stills[1]).any() and (stills[1] != stills[2]).any()            # each from its own seed

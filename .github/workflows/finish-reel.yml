@@ -48,7 +48,7 @@ on:
         description: "kaggle: a second session beside a running one gets a notebook of its own, named here (b)"
         default: ""
       keys:
-        description: "kaggle: only each shot's first frame, painted this many times, to choose its key frame from"
+        description: "only each shot's first frame, painted this many times, to choose its key frame from"
         default: "0"
       sequence:
         description: "Then cut these shots into a sequence (1-01..1-17)"

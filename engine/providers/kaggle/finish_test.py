@@ -591,10 +591,11 @@ def take_down_kept(batches: Release, t: dict) -> list[str]:
 
 def start_race(p: Project, kgc, release: Release, shot_id: str, engines: list[str], controls: list[str], work: Path,
                minutes: int, every: float, hours: float, colab_minutes: int, engine_set: str = "gpu",
-               now=time.time, kaggle_role: str = PREFER_BF16, tweaks: dict | None = None) -> tuple[dict, dict]:
+               now=time.time, kaggle_role: str = PREFER_BF16, tweaks: dict | None = None,
+               keys: int = 0) -> tuple[dict, dict]:
     """Build the test, put its inputs up and push a fresh saved version of its notebook to Kaggle (each new run
     is a new version). (the test, the race's state)."""
-    t = build(p, shot_id, engines, controls, work, release, minutes, engine_set, tweaks)
+    t = build(p, shot_id, engines, controls, work, release, minutes, engine_set, tweaks, keys)
     _put_up(release, t)
     started = now()
     state = {"test_id": t["test_id"], "shot": shot_id, "engines": engines, "controls": controls, "status": RACING,

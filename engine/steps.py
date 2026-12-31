@@ -771,6 +771,19 @@ def from_behind(words: str) -> str:
     return ", ".join(kept) + "."
 
 
+HAIR_WORDS = re.compile(r"\b(hair|bob|bun|braids?|ponytail)\b", re.IGNORECASE)
+
+
+def hands_words(words: str) -> str:
+    """Who someone is, for a shot of only her hands: her age and her clothes, whose sleeves are in it. Told of
+    her hair and her face too, 1-12's key frames showed a whole girl sitting in the bowl she holds."""
+    name, colon, looks = words.rstrip(".").partition(": ")
+    if not colon:
+        return words
+    kept = [w for w in re.split(r", (?=an? )", looks) if not FACE_WORDS.search(w) and not HAIR_WORDS.search(w)]
+    return name + (": " + ", ".join(kept) if kept else "") + "."
+
+
 def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path], window: tuple[float, float] | None = None) -> str:
     """The finish's prompt: its own look (engines.ai_finish.style, in place of style.txt, which describes the
     3D render's toon look), where the scene is (engines.ai_finish.place: the film's own geography, so what the
@@ -796,11 +809,12 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path], window: tupl
     shown = {n.split("_")[0] for n in names if n in who}
     facing = seen.get("facing")
     turned: dict[str, str] = facing if isinstance(facing, dict) else {}
-    people = "\n".join(from_behind(who[n]) if turned.get(n.split("_")[0]) == "back" else who[n]
+    insert, cast_names = hands_only(p, s), set(finish_cast(p, s))
+    people = "\n".join(hands_words(who[n]) if insert and n.split("_")[0] in cast_names else
+                       from_behind(who[n]) if turned.get(n.split("_")[0]) == "back" else who[n]
                        for n in names if n in who)
     ways = {"back": "is seen from behind: the back of the head and the hair, no face", "side": "is seen in profile"}
     turns = " ".join(f"{n.title()} {ways[w]}." for n in sorted(shown) if (w := turned.get(n, "")) in ways)
-    insert = hands_only(p, s)
     if insert:                                       # no face in it: said, and no face's acting
         cast = [c.title() for c in finish_cast(p, s) if c in seen]
         turns = f"Only {' and '.join(cast)}'s hands and arms are in the frame, no face." if cast else ""

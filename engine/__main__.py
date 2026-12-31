@@ -159,7 +159,8 @@ def race(p: Project, args, ft, kgc, rel: Release, work: Path, engines: list[str]
         t = ft.load(p, rel, args.resume, work)
     else:
         t, st = ft.start_race(p, kgc, rel, args.shot, engines, controls, work, args.minutes, args.every,
-                              args.race_hours, args.colab_minutes, kaggle_role=args.kaggle_role, tweaks=tweaks)
+                              args.race_hours, args.colab_minutes, kaggle_role=args.kaggle_role, tweaks=tweaks,
+                              keys=args.keys)
     gone = ft.take_down_kept(Release(rel.repo), t)
     if gone:
         print(f"taken down, superseded by this race: {', '.join(gone)}", flush=True)
