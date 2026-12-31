@@ -261,6 +261,9 @@ expression sheet, and the animation director corrects faces in nearly every cut.
   throw of the dice (1-04, three finishes, three women). `finish-test 1-04 --keys 4` (finish-reel's `keys`) paints only
   a shot's first frame, that many times, for about a minute's price each; `key 1-04 picture.png` keeps the right one in
   `style_bible/keys/`, and the shot's finish starts from it. Staged anew, a shot needs a new key frame.
+* **The 3D's own colours.** `colour_start=0.95` (a finish setting, null while untested on a GPU) starts the painting from
+  the render's colours under that share of noise, not from noise alone, so indigo stays indigo and a lit lantern a
+  lantern in every frame. For that the 3D's figures wear their sheets' colours (`cgi.characters.<name>.look`).
 * **The camera's own numbers.** A sheet's camera may give `frame` (metres the frame's height holds), `azimuth`,
   `elevation`, and for a view of the place `height` and `side`, where a word is not enough.
 * **Each clip its own acting.** A finish longer than 81 frames is painted in clips; each is told only the beats it plays

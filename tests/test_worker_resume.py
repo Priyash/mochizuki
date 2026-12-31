@@ -295,6 +295,49 @@ def test_a_shots_first_frame_is_painted_several_ways_and_the_shot_goes_on_from_t
     assert np.asarray(kw["video"][0]).reshape(-1, 3).mean(0) == pytest.approx([200, 40, 90], abs=1)
     assert np.asarray(kw["mask"][0]).max() == 0 and np.asarray(kw["mask"][1]).min() == 255    # it is kept
     assert len(kw["video"]) == len(kw["mask"]) == kw["num_frames"]
+    cfg["colour_start"] = 0.9                        # and from the 3D's colours: every clip, and a key frame
+    before = made["shot.mp4"][0]
+    info = e.run({**job, "first": "key.png", "colours": "depth.mp4", "seconds": 2}, tmp_path, tmp_path / "shot.mp4")
+    assert info["colour_start"] == 0.9 and len(info["segments"]) > 1
+    assert (made["shot.mp4"][0][: len(before)] != before).any()
+    info = e.run({**job, "keys": 1, "colours": "depth.mp4"}, tmp_path, tmp_path / "keys.mp4")
+    assert info["colour_start"] == 0.9 and (made["keys.mp4"][0][0] != stills[0]).any()
+
+
+@pytest.mark.parametrize("stills", [0, 2])
+def test_a_finish_can_start_from_the_3ds_own_colours(stills):
+    """The first latents are the render's frames under the first kept step's noise; the noisier steps are left out,
+    and the pipeline is as it was afterwards."""
+    w, pipe = _worker(), _pipe()
+    w.pad_masks(pipe)
+    kw = _kwargs()
+    kw["reference_images"] = kw["reference_images"] * stills or None
+    red = [Image.fromarray(np.full((32, 32, 3), (200, 30, 30), "uint8"))] * 9
+    seen, step = [], type(pipe.scheduler).step
+
+    def spy(self, out, t, sample, **k):
+        seen.append((float(self.sigmas[self.step_index or 0]), sample.clone()))
+        return step(self, out, t, sample, **k)
+    pipe.scheduler.step = spy.__get__(pipe.scheduler)
+    with torch.inference_mode():
+        pipe(**kw)
+        plain, noise = list(seen), seen[0][1]
+        seen.clear()
+        again = {**kw, "generator": torch.Generator("cpu").manual_seed(1)}
+        with w.colours_first(pipe, red, 0.9):
+            pipe(**again)
+        first = [s for s, _ in plain if s <= 0.9][0]
+        assert len(seen) == len([s for s, _ in plain if s <= 0.9]) < len(plain) and seen[0][0] == pytest.approx(first)
+        clean = (seen[0][1] - first * noise) / (1 - first)
+        assert clean.shape[2] == 3 + stills
+        v = pipe.video_processor.preprocess_video(red, 32, 32).to(torch.float32)
+        want = pipe.prepare_video_latents(v, torch.zeros_like(v), [[]], None, torch.device("cpu"))[:, :16]
+        assert torch.allclose(clean[:, :, stills:], want, atol=1e-3)
+        seen.clear()
+        pipe(**{**kw, "generator": torch.Generator("cpu").manual_seed(1)})
+    assert len(seen) == len(plain) and torch.equal(seen[0][1], noise)
+    with w.colours_first(pipe, None, 0.9), w.colours_first(pipe, red, None):
+        assert "prepare_latents" not in vars(pipe) and "set_timesteps" not in vars(pipe.scheduler)
 
 
 # ---------------------------------------------------------------- the 3D's hold, token by token
