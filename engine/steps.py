@@ -772,6 +772,19 @@ def from_behind(words: str) -> str:
     return ", ".join(kept) + "."
 
 
+MOON_WORDS = ((re.compile(r"\bmoonlight\b", re.I), "light"), (re.compile(r"\bmoonlit\b", re.I), "silver-lit"),
+              (re.compile(r"\bpoint of moon\b", re.I), "point of light"),
+              (re.compile(r"\bthe moon reflected\b", re.I), "light reflected"))
+
+
+def without_moon(words: str) -> str:
+    """The moon's light, for a shot the moon is not in. "Silver moonlight" was enough for a finish to paint a moon in
+    the sky behind Tsumugi, who looks up at it in front of her (1-16, 2 Jan)."""
+    for pattern, instead in MOON_WORDS:
+        words = pattern.sub(instead, words)
+    return words
+
+
 HAIR_WORDS = re.compile(r"\b(hair|bob|bun|braids?|ponytail)\b", re.IGNORECASE)
 
 
@@ -828,6 +841,8 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path], window: tupl
     look = (empty and cfg.get(f"{words}_nobody")) or cfg.get(words) or ""  # style_anime3d_nobody where it has one
     # Who they are comes before what is round them. It came last, and once the frame was full the end was past what
     # the text model reads: a Sayo with no "grandmother, silver hair" came out young and dark (1-04, 30 Dec).
+    if not seen.get("moon"):
+        light, shot = without_moon(light), without_moon(shot)
     said = [x for x in (look.strip(), place, light, shot, people, turns, acting) if x]
     frame = in_frame(p, s, cfg, seen, shown, room=max(0, PROMPT_UNITS - units("\n".join(said))))
     return "\n".join([*said, frame] if frame else said)
