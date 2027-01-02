@@ -406,6 +406,8 @@ def test_a_shot_with_nobody_in_it_is_told_the_look_of_a_place(tmp_path):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{sid}.seen.json").write_text(json.dumps(seen), encoding="utf-8")
         assert steps.finish_prompt(proj, s, cfg, []).startswith(cfg[look]), sid
+        drawn = {**cfg, "look": "drawn"}                       # style.txt's look, for the finish: one for every shot
+        assert steps.finish_prompt(proj, s, drawn, []).startswith(cfg["style_drawn"]), sid
 
 
 def test_a_face_close_up_is_painted_from_her_head_not_her_whole_figure():

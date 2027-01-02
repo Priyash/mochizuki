@@ -177,6 +177,8 @@
       "use_in_cut": false,
       "gpu_seconds_per_output_second": 600,
       "style": "3D CGI animated feature film still: stylised 3D characters, soft subsurface-lit skin, finely detailed hair, woven cotton cloth with visible stitching and wear, physically based materials, soft global illumination and a gentle rim light, rich natural colour, cinematic 16:9 framing. No text, no logos, no watermark.",
+      "look": null,
+      "style_drawn": "Hand-drawn Japanese anime feature film still: cel shading with clean ink outlines, soft painterly light, hand-painted backgrounds, anime proportions and large expressive eyes, plain woven cotton, shallow depth of field, rich natural colour, cinematic 16:9 framing. No text, no logos, no watermark.",
       "style_nobody": "3D CGI animated feature film still: a set modelled in three dimensions, rounded sculpted volumes, smooth soft-edged clouds and foliage, physically based materials, soft global illumination, volumetric moonlight and a gentle rim light, smooth gradients, a softly blurred distance, rich natural colour, cinematic 16:9 framing. No text, no logos, no watermark.",
       "crops": {
         "bowl_ch1": [0.16, 0.3, 0.68, 0.5],

@@ -156,6 +156,8 @@ def _finish_problems(engines: dict) -> list[str]:
             v = fin.get(key)
             if v is not None and not (_number(v) and 0 < v <= 2):
                 out.append(f"{where}.{key}: must be null (as conditioning_scale) or a number above 0, at most 2")
+        if fin.get("look") and not fin.get(f"style_{fin['look']}"):
+            out.append(f"{where}.look: {fin['look']!r} has no words (style_{fin['look']})")
         v = fin.get("colour_start")
         if v is not None and not (_number(v) and 0 < v < 1):
             out.append(f"{where}.colour_start: must be null (from noise alone) or a share of noise between 0 and 1")

@@ -823,10 +823,11 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path], window: tupl
     # The look in words about skin and hair says nothing to a shot with nobody in it, and no character's sheet carries
     # it there: the finish drew 1-13 as flat 2D and 1-10 as a photograph, in one scene of a 3D film.
     empty = not shown and not insert and not any(c in seen for c in finish_cast(p, s))
-    look = (empty and cfg.get("style_nobody")) or cfg.get("style") or ""
+    look = cfg.get(f"style_{cfg['look']}") if cfg.get("look") else \
+        (empty and cfg.get("style_nobody")) or cfg.get("style") or ""       # look "drawn": one look, people or nobody
     # Who they are comes before what is round them. It came last, and once the frame was full the end was past what
     # the text model reads: a Sayo with no "grandmother, silver hair" came out young and dark (1-04, 30 Dec).
-    said = [x for x in (look.strip(), place, light, shot, people, turns, acting) if x]
+    said = [x for x in ((look or "").strip(), place, light, shot, people, turns, acting) if x]
     frame = in_frame(p, s, cfg, seen, shown, room=max(0, PROMPT_UNITS - units("\n".join(said))))
     return "\n".join([*said, frame] if frame else said)
 
