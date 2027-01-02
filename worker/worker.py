@@ -858,7 +858,8 @@ def save_embeds(model: str, embeds: dict) -> None:
                      lambda p, e=e: torch.save(e, p))
 
 
-PRE_ROLL = 4         # frames of the first picture held before a finish begins, and cut off: one latent frame
+PRE_ROLL = 8         # frames of the first picture held before a finish begins, and cut off: two latent frames (after
+#                      one Sayo's face was still settling for five frames of 1-11; twelve would not fit three seconds)
 KEY_CLIP = 17        # frames painted for a key frame made from stills: five latent frames to their three
 FINISH_OVERLAP = 5   # frames a chained finish clip takes from the one before: a latent frame of 1, then one of 4
 
