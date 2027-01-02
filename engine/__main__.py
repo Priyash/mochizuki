@@ -211,7 +211,9 @@ def gpu_status(p: Project, args) -> int:
                 return (r.stdout + r.stderr).strip()[-1500:]
             except (OSError, subprocess.TimeoutExpired) as e:
                 return f"failed: {e}"
-        out["kaggle"] = {"finish_test": run(["kaggle", "kernels", "status", ft.notebook_ref(p)]),
+        ref = ft.notebook_ref(p)
+        out["kaggle"] = {"finish_test": run(["kaggle", "kernels", "status", ref]),
+                         "finish_test_b": run(["kaggle", "kernels", "status", f"{ref}-b"]),      # finish-reel's session b
                          "worker": run(["kaggle", "kernels", "status", providers.KaggleProvider().refs(p)[1]]),
                          "mine": run(["kaggle", "kernels", "list", "--mine", "--sort-by", "dateRun"]),
                          "quota": run(["kaggle", "quota"])}
