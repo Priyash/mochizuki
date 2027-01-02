@@ -162,6 +162,12 @@ def eye_material(kit, name: str, iris) -> tuple[bpy.types.Material, dict]:
     small, _ = n.ellipse(u, v, n.math("ADD", cu, 0.12), n.math("SUBTRACT", cv, 0.2),
                          n.math("MULTIPLY", k, 0.04), n.math("MULTIPLY", k, 0.045))
     col = n.mix(n.math("MAXIMUM", big, small), col, [1.0, 1.0, 1.0])
+    # wet eyes: light gathers along the foot of the iris (an ellipse less the one just above it), more as they fill
+    wet = n.math("MULTIPLY", vals["highlight"].outputs[0], 0.16)
+    low, _ = n.ellipse(u, v, cu, n.math("SUBTRACT", cv, 0.02), 0.25, 0.36)
+    over, _ = n.ellipse(u, v, cu, n.math("ADD", n.math("SUBTRACT", cv, 0.02), wet), 0.27, 0.37)
+    pool = n.math("MULTIPLY", low, n.math("SUBTRACT", 1.0, over))
+    col = n.mix(n.math("MULTIPLY", pool, 0.75), col, [0.93, 0.95, 1.0])
     n.links.new(col, target)
     return mat, vals
 
@@ -265,6 +271,7 @@ def face_shape(name: str, head: Head, pts: list, mat, parent, lift: float, ancho
     cx, cz = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
     ax, az = anchor if anchor else (cx, cz)
     origin = head.front(ax, az, lift)
+    size = max(max(p[k] for p in pts) - min(p[k] for p in pts) for k in (0, 1))
     bm = bmesh.new()
     coords = {}
     rim = []
@@ -282,6 +289,17 @@ def face_shape(name: str, head: Head, pts: list, mat, parent, lift: float, ancho
     else:
         face = bm.faces.new(rim)
         bmesh.ops.triangulate(bm, faces=[face], quad_method="BEAUTY", ngon_method="EAR_CLIP")
+        # Flat triangles cut through the round face, and the skin came up through the middle of a close-up's eyes as
+        # a pale hole. Cut finer, every point is laid on the face.
+        for vt in rim:
+            vt.co = Vector((coords[vt][0], 0.0, coords[vt][1]))
+        for _ in range(3):
+            bmesh.ops.subdivide_edges(bm, edges=[e for e in bm.edges if e.calc_length() > 0.16 * size], cuts=1,
+                                      use_grid_fill=True)
+            bmesh.ops.triangulate(bm, faces=[g for g in bm.faces if len(g.verts) > 3])
+        for vt in bm.verts:
+            coords[vt] = (vt.co.x, vt.co.z)
+            vt.co = head.front(vt.co.x, vt.co.z, lift) - origin
     if uv_box:
         x0, z0, x1, z1 = uv_box
         uvl = bm.loops.layers.uv.new("UVMap")
@@ -828,14 +846,17 @@ def _face(kit, c, lk, head: Head, head_ob, H: float, f: dict, frames: int, band:
         # keys: the white opens and closes over its lower lid; the lid line follows the top;
         # joy turns the eye to an arch. What is shut is small every way: shut one way only, it left a hairline
         k_open = [max(0.03, o) * (1 + 0.12 * wd) for o, wd in zip(opened, wide)]
-        key_curve(white, "scale", [0.001 if ar > 0.6 else k for k, ar in zip(k_open, arch)], index=2)
-        key_curve(white, "scale", [0.001 if ar > 0.6 else 1 + 0.1 * wd for wd, ar in zip(wide, arch)], index=0)
+        shut = [ar > 0.35 or o < 0.08 for o, ar in zip(opened, arch)]
+        key_curve(white, "scale", [0.001 if s else k for k, s in zip(k_open, shut)], index=2)
+        key_curve(white, "scale", [0.001 if s else 1 + 0.1 * wd for wd, s in zip(wide, shut)], index=0)
         rise = (ez + h / 2) - anchor_z
-        key_curve(lid, "location", [lid.location.z - rise * (1 - o) for o in k_open], index=2)
+        squash = [0.55 + 0.45 * min(1.0, o / 0.4) for o in k_open]          # the lid's line, flatter as it shuts
+        # It is drawn `rise` above the point it scales about, so scaled it is already part of the way down: moved the
+        # whole way as well it went past the eye, which showed above its own shut lid in every blink.
+        key_curve(lid, "location", [lid.location.z + rise * (o - q) for o, q in zip(k_open, squash)], index=2)
         key_curve(lid, "rotation_euler", [sx * (0.22 * s - 0.2 * a) for s, a in zip(sad_e, ang_e)], index=1)
-        key_curve(lid, "scale", [0.001 if ar > 0.6 else 1.0 - ar for ar in arch], index=0)
-        key_curve(lid, "scale", [0.001 if ar > 0.6 else 0.55 + 0.45 * min(1.0, o / 0.4)
-                                  for o, ar in zip(k_open, arch)], index=2)
+        key_curve(lid, "scale", [0.001 if ar > 0.35 else 1.0 - ar for ar in arch], index=0)
+        key_curve(lid, "scale", [0.001 if ar > 0.35 else q for q, ar in zip(squash, arch)], index=2)
         key_curve(lash, "scale", [0.001 if o < 0.2 else min(1.0, o / 0.5) for o in k_open], index=0)
         key_curve(lash, "scale", [0.001 if o < 0.2 else 1.0 for o in k_open], index=2)
         key_curve(happy, "scale", [max(0.001, ar) for ar in arch], index=0)
@@ -861,7 +882,7 @@ def _face(kit, c, lk, head: Head, head_ob, H: float, f: dict, frames: int, band:
         blush = face_shape(f"{name}.blush{side}", head,
                            [(cx + sx * 0.01 * H + 0.05 * H * math.cos(a), ez - 0.16 * H + 0.022 * H * math.sin(a))
                             for a in (math.tau * k / 16 for k in range(16))],
-                           drawn(kit, f"{name}.blushc", [1.0, 0.62, 0.64]), head_ob, lift * 0.8)
+                           drawn(kit, f"{name}.blushc", [1.0, 0.62, 0.64]), head_ob, lift * 1.3)
         base = 0.3 if band == "child" else 0.0
         key_curve(blush, "scale", [max(0.001, min(1.0, base + 1.2 * b)) for b in ch(face, "anime.blush", fr)], index=0)
         key_curve(blush, "scale", [max(0.001, min(1.0, base + 1.2 * b)) for b in ch(face, "anime.blush", fr)], index=2)

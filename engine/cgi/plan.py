@@ -304,6 +304,8 @@ def face_track(p, cfg: dict, d, me: dict, frames: int, fps: int, gaze: dict, sho
         if n.startswith("Fcl_EYE_Close"):
             continue                                       # blinks stay on ones: snappy
         channels[n] = [v[0] for v in timing.timed(vals, {1: "ones", 2: "twos", 3: "threes"}.get(on, "twos"))]
+    if source == "beats":                                  # a captured face has its own
+        channels = retarget.micro(channels, curves, frames, fps, seed_for(d.shot + me["name"] + "micro"))
     channels = overlay_talk(channels, talk or {})
     if me.get("face_names"):
         channels = {me["face_names"].get(n, n): v for n, v in channels.items()}

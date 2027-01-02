@@ -15,6 +15,9 @@ for faces whose shapes do not line up one to one with ARKit's.
 """
 from __future__ import annotations
 
+import math
+import random
+
 from .capture import Track
 
 # ARKit shape -> VRoid shape key, as weighted sums
@@ -117,6 +120,36 @@ def emotion_face(curves: dict, blink: list[float] | None = None) -> Track:
         v["Fcl_EYE_Close"] = blink[f] if blink and f < len(blink) else 0.0
         vals.append([_clamp(v[n]) for n in names])
     return Track(24.0, names, vals, "acting-sheet", {"kind": "face", "from": "beats"})
+
+
+def micro(channels: dict, curves: dict, frames: int, fps: int, seed: int) -> dict:
+    """The small movements a feeling makes while the face tries to keep still, laid over the beats' face in place:
+    lips that tremble and brows that will not settle while grief or a held-back feeling is strong, and light that
+    moves in wet eyes. Nothing when the feeling is light: a happy face is not a trembling one. Each is a few slow
+    waves out of step, from the shot's seed, so it never repeats within a shot and always renders the same."""
+    rng = random.Random(seed)
+
+    def waves(hz: tuple[float, ...]) -> list[float]:       # -1 .. 1
+        ph = [rng.uniform(0, math.tau) for _ in hz]
+        return [sum(math.sin(math.tau * h * f / fps + p) for h, p in zip(hz, ph)) / len(hz) for f in range(frames)]
+    lip, lip2, brow, light = waves((5.1, 7.3)), waves((4.3, 6.7)), waves((0.7, 1.3)), waves((1.1, 1.9, 2.9))
+    zero = [0.0] * frames
+    hold, grief, tender = (curves.get(k, zero) for k in ("restraint", "sorrow", "tenderness"))
+
+    def add(name: str, f: int, x: float) -> None:
+        row = channels.setdefault(name, list(zero))
+        row[f] = _clamp(row[f] + x)
+    for f in range(frames):
+        q = _clamp(grief[f] * (0.55 + 0.9 * hold[f]) + 0.5 * tender[f] * hold[f])
+        q = max(0.0, q - 0.15) / 0.85                       # a light sadness does not tremble
+        if q > 0:
+            add("Fcl_MTH_Sorrow", f, q * (0.10 + 0.16 * lip[f]))
+            add("Fcl_MTH_I", f, 0.14 * q * max(0.0, lip2[f]))
+            add("Fcl_BRW_Sorrow", f, q * (0.22 + 0.10 * brow[f]))
+        shine = channels.get("anime.highlight", zero)[f]
+        if shine > 0.05:
+            add("anime.highlight", f, 0.3 * shine * light[f])
+    return channels
 
 
 def combine(base: Track, extra: Track, weight: float = 1.0) -> Track:
