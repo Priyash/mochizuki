@@ -508,7 +508,8 @@ def test_a_kimono_is_crossed_left_over_right_and_an_open_jacket_has_no_sash(tmp_
             for ob in list(bpy.data.objects):
                 bpy.data.objects.remove(ob)
             anime.figure(props.Kit({{}}), {{"name": "t", "look": {{"age": 7, "front": front}},
-                                           "figure": {json.dumps(sk)}, "face": {{}}, "colour": [0.25, 0.3, 0.5], "hair": [0.1, 0.08, 0.09]}}, 1)
+                                           "figure": {json.dumps(sk)}, "face": {{}},
+                                           "colour": [0.25, 0.3, 0.5], "hair": [0.1, 0.08, 0.09]}}, 1)
             out[str(front)] = {{o.name[2:]: [list(v.co) for v in o.data.vertices] for o in bpy.data.objects
                                if o.type == "MESH"
                                and o.name[2:].split(".")[0] in ("band", "inner", "sash", "collar")}}
