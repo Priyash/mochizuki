@@ -213,7 +213,7 @@ def gpu_status(p: Project, args) -> int:
                 return f"failed: {e}"
         ref = ft.notebook_ref(p)
         out["kaggle"] = {"finish_test": run(["kaggle", "kernels", "status", ref]),
-                         "finish_test_b": run(["kaggle", "kernels", "status", f"{ref}-b"]),      # finish-reel's session b
+                         "finish_test_b": run(["kaggle", "kernels", "status", f"{ref}-b"]),  # session b
                          "worker": run(["kaggle", "kernels", "status", providers.KaggleProvider().refs(p)[1]]),
                          "mine": run(["kaggle", "kernels", "list", "--mine", "--sort-by", "dateRun"]),
                          "quota": run(["kaggle", "quota"])}
