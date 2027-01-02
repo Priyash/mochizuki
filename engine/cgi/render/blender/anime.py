@@ -23,6 +23,7 @@ import math
 import bmesh
 import bpy
 from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 from . import props, toon
 from .keys import ch, key_curve, mix
@@ -444,8 +445,11 @@ def figure(kit: props.Kit, c: dict, frames: int):
             verts[wi] = j[f"elbow_{sd}"] + (j[f"wrist_{sd}"] - j[f"elbow_{sd}"]) * t
             radii[wi] = cuffs[sd]
     sleeves = [b for s in ("L", "R") for b in (f"upper_{s}", f"fore_{s}")]
-    rig.wear(skin_body(f"{name}.jacket", verts, edges, radii, jacket, root), ["hips", "spine", "chest", *sleeves],
-             {"hips": radii[1][0], "spine": radii[2][0], "chest": radii[3][0], **{b: radii[6][0] for b in sleeves}})
+    girth = {"hips": radii[1][0], "spine": radii[2][0], "chest": radii[3][0], **{b: radii[6][0] for b in sleeves}}
+    coat = rig.wear(skin_body(f"{name}.jacket", verts, edges, radii, jacket, root),
+                    ["hips", "spine", "chest", *sleeves], girth)
+    if lk.get("front"):
+        _front(kit, rig, name, lk, coat, j, H, root, girth)
     legs = [
         j["pelvis"] + Vector((0, 0, -0.05 * H)),
         j["hip_L"],
@@ -478,17 +482,19 @@ def figure(kit: props.Kit, c: dict, frames: int):
                        wrap=radii[2][1] * 0.8)
         apron.location = (0, j["waist"].y - radii[2][1] * 1.06, top_z)
         rig.wear(apron, ["spine", "hips", "thigh_L", "thigh_R"], {"spine": radii[2][0], "hips": radii[1][0]}, soft=2.0)
-    belt = props.lathe(f"{name}.sash", [(radii[2][0] * 1.06, -0.07 * H), (radii[2][0] * 1.08, 0.0),
-                                        (radii[2][0] * 1.06, 0.07 * H)], [sash], steps=32)
-    belt.location = j["waist"] + Vector((0, 0, -0.04 * H))
-    belt.scale = (1.0, radii[2][1] / radii[2][0], 1.0)
-    belt.parent = root
-    rig.wear(belt, ["hips", "spine"], {})
-    collar = props.lathe(f"{name}.collar", [(0.15 * H, -0.03 * H), (0.17 * H, 0.0), (0.15 * H, 0.04 * H)],
-                         [kit.mat("collar", WHITE)], steps=28)
-    collar.location = j["neck"] + Vector((0, -0.01 * H, -0.02 * H))
-    collar.parent = root
-    rig.wear(collar, ["chest"], {})
+    if lk.get("front") != "open":                           # a jacket worn open has nothing tied over it
+        belt = props.lathe(f"{name}.sash", [(radii[2][0] * 1.06, -0.07 * H), (radii[2][0] * 1.08, 0.0),
+                                            (radii[2][0] * 1.06, 0.07 * H)], [sash], steps=32)
+        belt.location = j["waist"] + Vector((0, 0, -0.04 * H))
+        belt.scale = (1.0, radii[2][1] / radii[2][0], 1.0)
+        belt.parent = root
+        rig.wear(belt, ["hips", "spine"], {})
+    if not lk.get("front"):                                 # clothes with a front have their own collar
+        collar = props.lathe(f"{name}.collar", [(0.15 * H, -0.03 * H), (0.17 * H, 0.0), (0.15 * H, 0.04 * H)],
+                             [kit.mat("collar", WHITE)], steps=28)
+        collar.location = j["neck"] + Vector((0, -0.01 * H, -0.02 * H))
+        collar.parent = root
+        rig.wear(collar, ["chest"], {})
     rig.wear(skin_body(f"{name}.neck", [j["neck"] + Vector((0, 0, -0.05 * H)), j["head_base"]], [(0, 1)],
                        [r(0.12 if kid else 0.095), r(0.11 if kid else 0.09)], skin_m, root, levels=1),
              ["neck", "chest"], {})
@@ -597,6 +603,72 @@ def _now(c: dict, f: int, home: dict, look: list):
     """The arguments body.deltas takes for a frame: the joints, the channels, her head's turn, her palms."""
     now, ch_f, palms = body.at_frame(c, f, home)
     return now, ch_f, look[f], palms
+
+
+def _front(kit, rig, name: str, lk: dict, coat, j: dict, H: float, root, girth: dict) -> None:
+    """The front of her clothes, laid on the jacket and bending with it: look.front "crossed" (a work kimono: her left
+    side over her right, as the living wear it, a white under-collar at the throat) or "open" (a jacket hanging open
+    over a top with a crossed collar). The jacket was a bare tube, and a finish gave it a shirt's buttons and pockets.
+    Colours: look.inner (the top under it), look.band (the collar band)."""
+    tree = BVHTree.FromPolygons([v.co for v in coat.data.vertices], [tuple(p.vertices) for p in coat.data.polygons])
+    inner = kit.mat(f"{name}.inner", lk.get("inner", WHITE))
+    band = kit.mat(f"{name}.band", lk.get("band", [x * 0.72 for x in lk["jacket"]]))
+    fold = kit.mat(f"{name}.fold", [x * 0.82 for x in lk.get("inner", WHITE)])
+    bones = ["hips", "spine", "chest"]
+    near = {b: girth[b] for b in bones}
+    top, low = j["neck"].z + 0.02 * H, j["waist"].z
+
+    def panel(part: str, left: list, right: list, mat, lift: float, across: int = 6, along: int = 16) -> None:
+        """Cloth between two edges (x, z from the top down, in head heights from the neck's and the waist's level)."""
+        def at(edge: list, t: float) -> tuple[float, float]:
+            k = t * (len(edge) - 1)
+            i = min(int(k), len(edge) - 2)
+            (x0, z0), (x1, z1) = edge[i], edge[i + 1]
+            return x0 + (x1 - x0) * (k - i), z0 + (z1 - z0) * (k - i)
+        bm = bmesh.new()
+        grid = []
+        for r in range(along + 1):
+            (xa, za), (xb, zb) = at(left, r / along), at(right, r / along)
+            row = []
+            for c in range(across + 1):
+                x, z = xa + (xb - xa) * c / across, za + (zb - za) * c / across
+                hit, nrm, _, _ = tree.ray_cast(Vector((x, -10.0, z)), Vector((0.0, 1.0, 0.0)))
+                if hit is None:                              # above the shoulders' cloth: as far forward as the throat
+                    hit, nrm = Vector((x, j["neck"].y - 0.1 * H, z)), Vector((0.0, -1.0, 0.0))
+                row.append(bm.verts.new(hit + nrm * lift * H))
+            grid.append(row)
+        for r in range(along):
+            for c in range(across):
+                bm.faces.new((grid[r][c], grid[r + 1][c], grid[r + 1][c + 1], grid[r][c + 1]))
+        rig.wear(_object(f"{name}.{part}", bm, [mat], root), bones, near)
+
+    def strip(part: str, a: tuple, b: tuple, wide: float, mat, lift: float) -> None:
+        (xa, za), (xb, zb) = a, b
+        w = wide * H / 2
+        panel(part, [(xa - w, za), (xb - w, zb)], [(xa + w, za), (xb + w, zb)], mat, lift, across=3)
+    deep = top - 0.30 * H
+    if lk["front"] == "open":
+        hem = j["pelvis"].z - 0.24 * H
+        mid = (top + low) / 2
+        panel("inner", [(-0.13 * H, top), (-0.12 * H, mid), (-0.15 * H, low), (-0.19 * H, hem)],
+              [(0.13 * H, top), (0.12 * H, mid), (0.15 * H, low), (0.19 * H, hem)], inner, 0.012)
+        strip("fold.R", (-0.10 * H, top), (0.10 * H, deep - 0.1 * H), 0.05, fold, 0.018)
+        strip("fold.L", (0.10 * H, top), (-0.11 * H, deep - 0.1 * H), 0.05, fold, 0.024)
+        for s, sx in (("R", -1.0), ("L", 1.0)):
+            x = [sx * k * H for k in (0.15, 0.145, 0.175, 0.215)]
+            z = [top, mid, low, hem]
+            w = 0.03 * H
+            panel(f"band.{s}", [(a - w, b) for a, b in zip(x, z)], [(a + w, b) for a, b in zip(x, z)], band, 0.03, 3)
+    else:
+        skin = kit.mat(f"{name}.skin", lk["skin"])
+        end = low + 0.02 * H
+        meet = 0.17 / 0.40                                  # the share of their way down where the two bands cross
+        cross = top + (end - top) * meet
+        panel("throat", [(-0.13 * H, top), (-0.005 * H, cross)], [(0.13 * H, top), (0.005 * H, cross)], skin, 0.012)
+        strip("under.R", (-0.125 * H, top), (0.0, cross), 0.05, inner, 0.018)
+        strip("under.L", (0.125 * H, top), (0.0, cross), 0.05, inner, 0.02)
+        strip("band.R", (-0.17 * H, top), (0.0, cross), 0.085, band, 0.026)     # her right side goes under
+        strip("band.L", (0.17 * H, top), (-0.23 * H, end), 0.085, band, 0.034)   # the left over it, to her side
 
 
 def _cloth(name: str, wide: float, drop: float, thick: float, mat, parent, wrap: float = 0.0, cols: int = 14,
@@ -754,16 +826,18 @@ def _face(kit, c, lk, head: Head, head_ob, H: float, f: dict, frames: int, band:
         happy = face_band(f"{name}.happy{side}", head, [(x, z + 0.02 * H) for x, z in arc], arc, line, head_ob,
                           lift * 1.6, anchor=(cx, ez))
         # keys: the white opens and closes over its lower lid; the lid line follows the top;
-        # joy turns the eye to an arch
+        # joy turns the eye to an arch. What is shut is small every way: shut one way only, it left a hairline
         k_open = [max(0.03, o) * (1 + 0.12 * wd) for o, wd in zip(opened, wide)]
         key_curve(white, "scale", [0.001 if ar > 0.6 else k for k, ar in zip(k_open, arch)], index=2)
-        key_curve(white, "scale", [1 + 0.1 * wd for wd in wide], index=0)
+        key_curve(white, "scale", [0.001 if ar > 0.6 else 1 + 0.1 * wd for wd, ar in zip(wide, arch)], index=0)
         rise = (ez + h / 2) - anchor_z
         key_curve(lid, "location", [lid.location.z - rise * (1 - o) for o in k_open], index=2)
         key_curve(lid, "rotation_euler", [sx * (0.22 * s - 0.2 * a) for s, a in zip(sad_e, ang_e)], index=1)
-        key_curve(lid, "scale", [max(0.001, 1.0 - ar) for ar in arch], index=0)
-        key_curve(lid, "scale", [0.55 + 0.45 * min(1.0, o / 0.4) for o in k_open], index=2)
+        key_curve(lid, "scale", [0.001 if ar > 0.6 else 1.0 - ar for ar in arch], index=0)
+        key_curve(lid, "scale", [0.001 if ar > 0.6 else 0.55 + 0.45 * min(1.0, o / 0.4)
+                                  for o, ar in zip(k_open, arch)], index=2)
         key_curve(lash, "scale", [0.001 if o < 0.2 else min(1.0, o / 0.5) for o in k_open], index=0)
+        key_curve(lash, "scale", [0.001 if o < 0.2 else 1.0 for o in k_open], index=2)
         key_curve(happy, "scale", [max(0.001, ar) for ar in arch], index=0)
         key_curve(happy, "scale", [max(0.001, ar) for ar in arch], index=2)
         # brows

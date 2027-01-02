@@ -134,6 +134,10 @@ character everywhere:
   * Old faces get lines at the eyes and beside the mouth.
 * **Hair** is a cap whose edge follows the hairline, plus clumps: bangs, side locks, and then a bob, long hair, or
   combed-back strands into a bun with a hairpin.
+* **The front of the clothes** (`look.front`): `crossed` is a work kimono, her left side over her right, with a white
+  under-collar at the throat; `open` is a jacket hanging open over a top with a crossed collar (`look.inner` its
+  colour), and no sash. Laid on the jacket, they bend with it. Without one the jacket is a bare tube, and a finish
+  gave it a shirt's buttons and pockets.
 * **Sleeves and hands:** a sleeve ends where the costume's words end it, and the forearm past its cuff is bare. The
   words are the ones the finish is given for the person (`engines.ai_finish.who`: "wide three-quarter sleeves",
   "its sleeves rolled back"), read by `staging/costume.py` into the plan's `look.sleeve` (how far the sleeve reaches
