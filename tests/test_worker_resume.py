@@ -252,7 +252,7 @@ def test_a_two_clip_finish_paused_in_its_second_clip_carries_on_to_the_same_fram
     assert calls[-1] == (1, 2) and (w.RESUME_DIR / "ft-job" / "seg0.npy").exists()
     info = engine(True).run(job, tmp_path, tmp_path / "resumed.mp4")
     np.testing.assert_array_equal(made["resumed.mp4"], made["plain.mp4"])
-    assert info["frames"] == 17 and info["step_seconds"] is not None and info["pre_roll"] == 4   # rolled, then cut
+    assert info["frames"] == 17 and info["step_seconds"] is not None
     # each clip after the first goes on from the last one's last frames (FINISH_OVERLAP of them, kept)
     assert info["segments"] == w.wan_segments(job["seconds"], cfg["fps"], cfg["max_frames"],
                                                overlap=w.FINISH_OVERLAP) == [9, 9, 9]
@@ -302,6 +302,12 @@ def test_a_shots_first_frame_is_painted_several_ways_and_the_shot_goes_on_from_t
     assert (made["shot.mp4"][0][: len(before)] != before).any()
     info = e.run({**job, "keys": 1, "colours": "depth.mp4"}, tmp_path, tmp_path / "keys.mp4")
     assert info["colour_start"] == 0.9 and (made["keys.mp4"][0][0] != stills[0]).any()
+    given.clear()                                    # with no key the first picture is held before it, and cut off:
+    cfg["max_frames"] = 13                           # the first latent, a frame by itself, was painted from the stills
+    info = e.run({**job, "colours": "depth.mp4"}, tmp_path, tmp_path / "shot.mp4")
+    assert info["pre_roll"] == 4 and info["frames"] == len(made["shot.mp4"][0]) == 9
+    held = [np.asarray(f) for f in given[0]["video"]]
+    assert len(held) == 13 and all((f == held[0]).all() for f in held[:5]) and (held[5] != held[0]).any()
 
 
 @pytest.mark.parametrize("stills", [0, 2])
