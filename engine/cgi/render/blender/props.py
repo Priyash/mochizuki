@@ -33,7 +33,8 @@ dough = staging("dough")
 
 COLOURS = {
     "stone": [0.42, 0.42, 0.44], "wood": [0.36, 0.22, 0.12], "dark_wood": [0.16, 0.1, 0.07],
-    "rice": [0.95, 0.94, 0.9], "glaze": [0.07, 0.08, 0.14], "gold": [1.0, 0.74, 0.24],
+    "rice": [0.95, 0.94, 0.9], "glaze": [0.07, 0.08, 0.14],
+    "bowl_cream": [0.66, 0.58, 0.44], "bowl_brown": [0.27, 0.11, 0.05], "gold": [1.0, 0.74, 0.24],
     "paper": [1.0, 0.62, 0.3], "lacquer": [0.32, 0.05, 0.04], "indigo": [0.16, 0.2, 0.44],
     "tatami": [0.62, 0.6, 0.38], "snow": [0.88, 0.92, 1.0], "ground": [0.3, 0.32, 0.25],
     "sea": [0.02, 0.05, 0.12], "moon": [1.0, 0.95, 0.82], "ash": [0.12, 0.11, 0.1], "ember": [1.0, 0.42, 0.12],
@@ -170,9 +171,15 @@ def mochi(kit: Kit, radius: float = 0.05, **_):
 
 def bowl(kit: Kit, seams: int = 1, cracks: int = 0, seed: int = 7, rice: float = 0.0, **_):
     """The bowl: `seams` gold seams, `cracks` cracks not mended yet, and `rice`, how full of rice it is (0-1)."""
-    out_prof = [(0.0, 0.0), (0.035, 0.0), (0.05, 0.005), (0.068, 0.025), (0.077, 0.05), (0.078, 0.058)]
+    out_prof = [(0.0, 0.0), (0.035, 0.0), (0.05, 0.005), (0.068, 0.025), (0.0722, 0.036), (0.077, 0.05),
+                (0.0776, 0.0555), (0.078, 0.058)]
     in_prof = [(0.072, 0.058), (0.068, 0.046), (0.05, 0.023), (0.0, 0.016)]
-    ob = lathe("bowl", out_prof + in_prof, [kit.mat("glaze")], steps=64)
+    # its sheet's glaze: cream from the rim down and inside, red-brown at the foot and where the rim is worn
+    ob = lathe("bowl", out_prof + in_prof, [kit.mat("bowl_cream"), kit.mat("bowl_brown")], steps=64)
+    for face in ob.data.polygons:
+        z, r = face.center.z, math.hypot(face.center.x, face.center.y)
+        outside = face.normal.x * face.center.x + face.normal.y * face.center.y > 0 or z < 0.003
+        face.material_index = int((outside and (z < 0.033 or z > 0.0555)) or (z > 0.0575 and r > 0.07))
     rng = random.Random(seed)
 
     def outer_r(z):
@@ -190,7 +197,7 @@ def bowl(kit: Kit, seams: int = 1, cracks: int = 0, seed: int = 7, rice: float =
             pts.append((r * math.cos(th), r * math.sin(th), z))
         cu = bpy.data.curves.new(name, "CURVE")
         cu.dimensions = "3D"
-        cu.bevel_depth = 0.0011
+        cu.bevel_depth = 0.0015
         cu.bevel_resolution = 2
         sp = cu.splines.new("POLY")
         sp.points.add(len(pts) - 1)

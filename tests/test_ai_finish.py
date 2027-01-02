@@ -340,7 +340,7 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     prompt = steps.finish_prompt(proj, s, cfg, refs)
     lines = prompt.splitlines()
     assert lines[0] == cfg["style_anime3d"] and lines[1] == "On the Noto coast of Japan."   # the look, where we are,
-    assert lines[2] == cfg["light"]["1A"]                                               # the scene's light
+    assert lines[2] == steps.without_moon(cfg["light"]["1A"])                          # the scene's light
     assert lines[3] == s.shot and lines[4] == cfg["who"]["tsumugi_ch1"]           # who she is, before anything else
     assert lines[5] == "Acting: Tsumugi: a bright, open smile."                   # what her face does,
     assert lines[6] == "In the frame: the sea, the sky." and len(lines) == 7
@@ -410,6 +410,21 @@ def test_a_shot_with_nobody_in_it_is_told_the_look_of_a_place(tmp_path):
         assert steps.finish_prompt(proj, s, {**cfg, "look": None}, []).startswith(cfg[look]), sid
         drawn = {**cfg, "look": "drawn"}                       # style.txt's look, for the finish: one for every shot
         assert steps.finish_prompt(proj, s, drawn, []).startswith(cfg["style_drawn"]), sid
+
+
+def test_the_moon_is_not_named_where_the_camera_does_not_see_it(tmp_path):
+    """Her eyes are on a moon in front of her: named for its light alone, one was painted in the sky behind her."""
+    proj = copy_project(tmp_path, scenes=True)
+    cfg = steps.finish_config(proj, "ai_finish_720")
+    s = proj.shot("1-16")
+    folder = cgi_config.work_dir(proj, cgi_config.settings(proj), s.id)
+    folder.mkdir(parents=True, exist_ok=True)
+    seen = {"sky": 0.5, "tsumugi": 0.3, "facing": {"tsumugi": "front"}}
+    (folder / "1-16.seen.json").write_text(json.dumps(seen), encoding="utf-8")
+    said = steps.finish_prompt(proj, s, cfg, []).lower()
+    assert "moon" not in said and "cool silver light and" in said and "light reflected" in said
+    (folder / "1-16.seen.json").write_text(json.dumps({**seen, "moon": 0.02}), encoding="utf-8")
+    assert "moonlight" in steps.finish_prompt(proj, s, cfg, [])
 
 
 def test_a_face_close_up_is_painted_from_her_head_not_her_whole_figure():
