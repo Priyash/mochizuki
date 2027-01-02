@@ -881,9 +881,9 @@ def test_the_finish_hands_the_pipeline_its_prompt_on_the_pipelines_device(tmp_pa
     assert kw["prompt_embeds"] == ("a prompt", "cuda:0")                 # given embeddings: moved here, not there
     assert kw["negative_prompt_embeds"] == ("a negative", "cuda:0")
     frames = 3 * steps.finish_config(proj)["fps"] + 1                     # 3 s at the film's frame rate, 4k+1
-    assert len(kw["video"]) == kw["num_frames"] == frames and len(kw["reference_images"]) == 1
+    assert len(kw["video"]) == kw["num_frames"] == frames + 4 and len(kw["reference_images"]) == 1
     assert (kw["width"], kw["height"], kw["num_inference_steps"]) == (832, 480, 30)
-    assert info["frames"] == frames and (tmp_path / "out.mp4").exists()
+    assert info["frames"] == frames and (tmp_path / "out.mp4").exists()    # four frames held before it, and cut off
 
 
 @needs_ffmpeg
@@ -902,14 +902,14 @@ def test_a_long_finish_goes_on_from_the_last_clips_frames_kept_as_they_are(tmp_p
     info = calls["engine"].run(job, tmp_path, tmp_path / "out.mp4")
     first, second = calls["calls"]
     ov = w.FINISH_OVERLAP
-    assert info["segments"] == [81, 69] and info["frames"] == 81 + 69 - ov             # 6 s at 24 fps
+    assert info["segments"] == [81, 73] and info["frames"] == 6 * 24 + 1               # four held before it, cut off
     assert first["mask"] is None and len(first["reference_images"]) == 1               # the first clip: all painted
     assert len(second["reference_images"]) == 1                                        # no last frame as a still
     made = (np.clip(np.linspace(0, 1, 81 * 64 * 96 * 3, dtype="float32").reshape(81, 64, 96, 3), 0, 1)
             * 255).round().astype("uint8")                                              # what the fake made first
     assert [np.asarray(f).tolist() for f in second["video"][:ov]] == [f.tolist() for f in made[-ov:]]
-    assert [m.getextrema() for m in second["mask"]] == [(0, 0)] * ov + [(255, 255)] * (69 - ov)
-    assert len(second["video"]) == len(second["mask"]) == second["num_frames"] == 69
+    assert [m.getextrema() for m in second["mask"]] == [(0, 0)] * ov + [(255, 255)] * (73 - ov)
+    assert len(second["video"]) == len(second["mask"]) == second["num_frames"] == 73
 
 
 def test_a_chained_clip_takes_the_colour_of_the_frames_it_went_on_from():
