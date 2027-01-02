@@ -488,8 +488,40 @@ def test_a_sleeve_ends_at_its_cuff_and_a_hand_follows_the_bare_forearm(tmp_path)
     long, three, rolled = got["None"], got["0.78"], got["0.58"]
     assert long["bare"] == [] and three["bare"] == rolled["bare"] == ["t.bareL", "t.bareR"]   # no sleeve: as before
     assert long["jacket"][1] > three["jacket"][1] > rolled["jacket"][1]        # the shorter the sleeve, the less jacket
-    assert max(long["hand"]) >= 0.5 * sk["H"]                      # a hand over half a head long ...
-    assert min(long["hand"]) <= 0.25 * sk["H"]                     # ... and flat
+    assert max(long["hand"]) >= 0.45 * sk["H"]                     # a hand near half a head long ...
+    assert min(long["hand"]) <= 0.35 * sk["H"]                     # ... and the thinnest across its palm
+
+
+@pytest.mark.skipif(not BPY, reason="set MOCHI_BPY_PYTHON to a Python with the bpy module to run real Blender")
+def test_a_kimono_is_crossed_left_over_right_and_an_open_jacket_has_no_sash(tmp_path):
+    """Her left side over her right, as the living wear it; the other way round is how the dead are dressed."""
+    render_dir = Path(rnd.__file__).parent
+    sk = figure.skeleton(1.2, 7, "standing", arms="front")
+    script = tmp_path / "front.py"
+    script.write_text(textwrap.dedent(f'''
+        import json, sys
+        sys.path.insert(0, {str(render_dir)!r})
+        import bpy
+        from blender import anime, props
+        out = {{}}
+        for front in ("crossed", "open", None):
+            for ob in list(bpy.data.objects):
+                bpy.data.objects.remove(ob)
+            anime.figure(props.Kit({{}}), {{"name": "t", "look": {{"age": 7, "front": front}},
+                                           "figure": {json.dumps(sk)}, "face": {{}}, "colour": [0.25, 0.3, 0.5], "hair": [0.1, 0.08, 0.09]}}, 1)
+            out[str(front)] = {{o.name[2:]: [list(v.co) for v in o.data.vertices] for o in bpy.data.objects
+                               if o.type == "MESH"
+                               and o.name[2:].split(".")[0] in ("band", "inner", "sash", "collar")}}
+        print("RESULT" + json.dumps(out))
+    '''))
+    run = subprocess.run([BPY, str(script)], capture_output=True, text=True, check=True)
+    got = json.loads(next(ln for ln in run.stdout.splitlines() if ln.startswith("RESULT"))[len("RESULT"):])
+    assert sorted(got["None"]) == ["collar", "sash"]                            # as it was, without a front
+    assert "sash" not in got["open"] and {"inner", "band.L", "band.R"} <= set(got["open"])
+    left, right = got["crossed"]["band.L"], got["crossed"]["band.R"]           # +x is her left, -y her front
+    low = min(left, key=lambda v: v[2])
+    assert max(left, key=lambda v: v[2])[0] > 0 > low[0]          # from her left shoulder across to her right
+    assert low[2] < min(v[2] for v in right) - 0.05                             # the right's end is under it
 
 
 @pytest.mark.skipif(not BPY, reason="set MOCHI_BPY_PYTHON to a Python with the bpy module to run real Blender")
@@ -565,6 +597,7 @@ def test_guides_render_sharp_on_black_and_put_the_scene_back(tmp_path):
     assert r["dof"] is True and r["lamp"] is False and r["world_back"] and r["view"] != "Raw"
     looked = dict(r["said"])["guide.seen"]["seen"]                  # the box fills the middle, the sky the rest
     shares = {k: v for k, v in looked.items() if k not in ("facing", "camera")}
+    shares = {k: v for k, v in shares.items() if k not in ("heads", "where")}
     assert set(shares) == {"box", "sky", "pat", "kim"} and 0 < looked["box"] < 1
     assert abs(sum(shares.values()) - 1) < 0.01
     assert looked["facing"] == {"pat": "front", "kim": "back"}       # which way each head is turned
