@@ -221,6 +221,22 @@ def test_restraint_moves_feeling_from_the_mouth_to_the_eyes():
     assert laugh.channel("Fcl_MTH_A")[0] > 0.4               # joy past 0.75 opens into a laugh
 
 
+def test_a_held_back_grief_trembles_and_wet_eyes_shimmer_but_a_light_heart_does_not():
+    n = 48
+    held = {"sorrow": [0.6] * n, "restraint": [0.85] * n}
+    still = {k: list(retarget.emotion_face(held).channel(k)) for k in retarget.emotion_face(held).names}
+    moved = retarget.micro({k: list(v) for k, v in still.items()}, held, n, 24, 7)
+    lips, brows = moved["Fcl_MTH_Sorrow"], moved["Fcl_BRW_Sorrow"]
+    turns = sum((b - a) * (c - b) < 0 for a, b, c in zip(lips, lips[1:], lips[2:]))
+    assert 8 <= turns <= 36 and 0.02 < max(lips) - min(lips) < 0.3            # lips tremble: several times a second
+    assert max(brows) - min(brows) > 0.01 and min(brows) > max(still["Fcl_BRW_Sorrow"])   # brows drawn up, unsettled
+    assert max(moved["anime.highlight"]) > min(moved["anime.highlight"]) + 0.05
+    assert moved == retarget.micro({k: list(v) for k, v in still.items()}, held, n, 24, 7)      # the same every render
+    glad = {"joy": [0.7] * n}
+    face = {k: list(retarget.emotion_face(glad).channel(k)) for k in retarget.emotion_face(glad).names}
+    assert retarget.micro({k: list(v) for k, v in face.items()}, glad, n, 24, 7) == face
+
+
 def test_learned_mapping_recovers_a_face():
     src = ["jawOpen", "mouthSmileLeft", "browInnerUp"]
     rng = random.Random(2)

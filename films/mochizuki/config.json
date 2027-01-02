@@ -177,7 +177,9 @@
       "use_in_cut": false,
       "gpu_seconds_per_output_second": 600,
       "style": "3D CGI animated feature film still: stylised 3D characters, soft subsurface-lit skin, finely detailed hair, woven cotton cloth with visible stitching and wear, physically based materials, soft global illumination and a gentle rim light, rich natural colour, cinematic 16:9 framing. No text, no logos, no watermark.",
-      "look": null,
+      "look": "anime3d",
+      "style_anime3d": "High-end Japanese 3D CGI anime film still: stylised 3D characters, soft cel-shaded lighting, deeply emotional faces with subtle micro-expressions, glistening eyes, expressive eyebrows, natural cloth, soft hair, shallow cinematic depth of field, rich colour, 16:9 framing. No text, no logos, no watermark.",
+      "style_anime3d_nobody": "High-end Japanese 3D CGI anime film still: hand-painted textures on modelled sets, soft cel-shaded lighting, modern anime film night light, soft glow, drifting motes in the air, shallow cinematic depth of field, rich colour, 16:9 framing. No text, no logos, no watermark.",
       "style_drawn": "Hand-drawn Japanese anime feature film still: cel shading with clean ink outlines, soft painterly light, hand-painted backgrounds, anime proportions and large expressive eyes, plain woven cotton, shallow depth of field, rich natural colour, cinematic 16:9 framing. No text, no logos, no watermark.",
       "style_nobody": "3D CGI animated feature film still: a set modelled in three dimensions, rounded sculpted volumes, smooth soft-edged clouds and foliage, physically based materials, soft global illumination, volumetric moonlight and a gentle rim light, smooth gradients, a softly blurred distance, rich natural colour, cinematic 16:9 framing. No text, no logos, no watermark.",
       "crops": {

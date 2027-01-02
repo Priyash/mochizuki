@@ -339,7 +339,7 @@ def test_the_finish_prompt_names_only_what_the_camera_sees(tmp_path):
     (folder / "1-05.seen.json").write_text(json.dumps({"sea": 0.35, "tsumugi": 0.33, "sky": 0.31, "mallet": 0.002}))
     prompt = steps.finish_prompt(proj, s, cfg, refs)
     lines = prompt.splitlines()
-    assert lines[0] == cfg["style"] and lines[1] == "On the Noto coast of Japan."   # the look, where we are,
+    assert lines[0] == cfg["style_anime3d"] and lines[1] == "On the Noto coast of Japan."   # the look, where we are,
     assert lines[2] == cfg["light"]["1A"]                                               # the scene's light
     assert lines[3] == s.shot and lines[4] == cfg["who"]["tsumugi_ch1"]           # who she is, before anything else
     assert lines[5] == "Acting: Tsumugi: a bright, open smile."                   # what her face does,
@@ -405,7 +405,9 @@ def test_a_shot_with_nobody_in_it_is_told_the_look_of_a_place(tmp_path):
         folder = cgi_config.work_dir(proj, cgi_config.settings(proj), sid)
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{sid}.seen.json").write_text(json.dumps(seen), encoding="utf-8")
-        assert steps.finish_prompt(proj, s, cfg, []).startswith(cfg[look]), sid
+        assert cfg["look"] == "anime3d"                        # the owner's choice, 2 Jan
+        assert steps.finish_prompt(proj, s, cfg, []).startswith(cfg[look.replace("style", "style_anime3d")]), sid
+        assert steps.finish_prompt(proj, s, {**cfg, "look": None}, []).startswith(cfg[look]), sid
         drawn = {**cfg, "look": "drawn"}                       # style.txt's look, for the finish: one for every shot
         assert steps.finish_prompt(proj, s, drawn, []).startswith(cfg["style_drawn"]), sid
 

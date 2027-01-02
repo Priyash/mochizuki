@@ -482,7 +482,8 @@ def _face(b) -> str:
     of a warm beat played fully."""
     face = EXPRESSION.get(b.emotion, b.emotion)
     if b.restraint >= 0.6:
-        return face + " held in"
+        wet = b.emotion in ("sorrow", "bittersweet")        # as the 3D's face does it (acting/retarget.micro)
+        return face + " held in" + (", lips trembling, eyes glistening" if wet else "")
     if b.emotion in ("tenderness", "wonder") and b.intensity >= 0.6:
         return face + ", a small smile"
     return face
@@ -823,11 +824,11 @@ def finish_prompt(p: Project, s: Shot, cfg: dict, refs: list[Path], window: tupl
     # The look in words about skin and hair says nothing to a shot with nobody in it, and no character's sheet carries
     # it there: the finish drew 1-13 as flat 2D and 1-10 as a photograph, in one scene of a 3D film.
     empty = not shown and not insert and not any(c in seen for c in finish_cast(p, s))
-    look = cfg.get(f"style_{cfg['look']}") if cfg.get("look") else \
-        (empty and cfg.get("style_nobody")) or cfg.get("style") or ""       # look "drawn": one look, people or nobody
+    words = f"style_{cfg['look']}" if cfg.get("look") else "style"          # look "anime3d" is style_anime3d, and
+    look = (empty and cfg.get(f"{words}_nobody")) or cfg.get(words) or ""  # style_anime3d_nobody where it has one
     # Who they are comes before what is round them. It came last, and once the frame was full the end was past what
     # the text model reads: a Sayo with no "grandmother, silver hair" came out young and dark (1-04, 30 Dec).
-    said = [x for x in ((look or "").strip(), place, light, shot, people, turns, acting) if x]
+    said = [x for x in (look.strip(), place, light, shot, people, turns, acting) if x]
     frame = in_frame(p, s, cfg, seen, shown, room=max(0, PROMPT_UNITS - units("\n".join(said))))
     return "\n".join([*said, frame] if frame else said)
 

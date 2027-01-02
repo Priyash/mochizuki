@@ -134,6 +134,8 @@ character everywhere:
   * Old faces get lines at the eyes and beside the mouth.
 * **Hair** is a cap whose edge follows the hairline, plus clumps: bangs, side locks, and then a bob, long hair, or
   combed-back strands into a bun with a hairpin.
+* **Small movements of the face** (`acting/retarget.micro`): held-back grief trembles in the lips and brows, and light
+  moves in wet eyes. The beats decide when; a light heart does not tremble.
 * **The front of the clothes** (`look.front`): `crossed` is a work kimono, her left side over her right, with a white
   under-collar at the throat; `open` is a jacket hanging open over a top with a crossed collar (`look.inner` its
   colour), and no sash. Laid on the jacket, they bend with it. Without one the jacket is a bare tube, and a finish
@@ -269,7 +271,8 @@ expression sheet, and the animation director corrects faces in nearly every cut.
   the render's colours under that share of noise, not from noise alone, so indigo stays indigo and a lit lantern a
   lantern in every frame. For that the 3D's figures wear their sheets' colours (`cgi.characters.<name>.look`).
   At 0.95 the painter still rearranged 1-04; at 0.85 who, where and what they wear held. The 3D's ink lines come
-  through, so the picture leans to drawn anime: `look=drawn` (`style_drawn`, after style.txt) says so in words too.
+  through. The look in words is `look`: `anime3d`, the owner's (2 Jan: high-end Japanese 3D CGI anime, soft cel shading,
+  deeply emotional faces); `drawn` after style.txt; null for the first one.
 * **The camera's own numbers.** A sheet's camera may give `frame` (metres the frame's height holds), `azimuth`,
   `elevation`, and for a view of the place `height` and `side`, where a word is not enough.
 * **Each clip its own acting.** A finish longer than 81 frames is painted in clips; each is told only the beats it plays
