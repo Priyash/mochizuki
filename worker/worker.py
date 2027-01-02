@@ -858,6 +858,7 @@ def save_embeds(model: str, embeds: dict) -> None:
                      lambda p, e=e: torch.save(e, p))
 
 
+PRE_ROLL = 4         # frames of the first picture held before a finish begins, and cut off: one latent frame
 KEY_CLIP = 17        # frames painted for a key frame made from stills: five latent frames to their three
 FINISH_OVERLAP = 5   # frames a chained finish clip takes from the one before: a latent frame of 1, then one of 4
 
@@ -997,8 +998,20 @@ class WanFinish:
         w, h, fps = c["width"], c["height"], c["fps"]
         ov = FINISH_OVERLAP
         segs = wan_segments(job["seconds"], fps, c["max_frames"], overlap=ov)
-        total = sum(segs) - (len(segs) - 1) * ov
-        guide = guide_frames(inputs / job["control"], total, w, h, fps)
+        want = total = sum(segs) - (len(segs) - 1) * ov
+        # The first latent is one frame by itself beside the stills, and it was painted from them: a red hat for one
+        # frame, a flash at every cut (2 Jan). So the camera rolls before the action: the first frame held, then cut.
+        lead = 0 if job.get("first") else PRE_ROLL
+        longer = wan_segments(job["seconds"] + lead / fps, fps, c["max_frames"], overlap=ov)
+        if lead and len(longer) == len(segs):               # the words are written for so many clips
+            segs, total = longer, sum(longer) - (len(longer) - 1) * ov
+        elif lead:
+            lead = 0
+            log(f"{job['key']}: no room to roll before the action; its first frame may flash")
+
+        def rolled(frames: list) -> list:
+            return [frames[0]] * lead + frames[: total - lead]
+        guide = rolled(guide_frames(inputs / job["control"], total, w, h, fps))
         refs = [letterbox(inputs / r, w, h) for r in job.get("refs", [])[: int(c.get("max_refs", 2))]]
         steps = int(c.get("steps", 30))
         held = {"guide": c.get("conditioning_scale", 1.0),         # a job's own strength per still comes first
@@ -1006,7 +1019,7 @@ class WanFinish:
                 "setting": c.get("set_conditioning_scale")}
         people = None
         if held["setting"] is not None and job.get("people"):     # the set held apart from the people: their masks
-            people = people_masks(inputs / job["people"], total, w, h, fps)
+            people = rolled(list(people_masks(inputs / job["people"], total, w, h, fps)))
         elif held["setting"] is not None:
             log(f"{job['key']}: no people pass with this render, so the 3D holds the set as it holds the people "
                 f"({held['guide']}); render it again with its guides for set_conditioning_scale to tell them apart")
@@ -1020,7 +1033,7 @@ class WanFinish:
         colours = None
         if job.get("colours") and c.get("colour_start") is not None:
             if ck is None:
-                colours = guide_frames(inputs / job["colours"], total, w, h, fps)
+                colours = rolled(guide_frames(inputs / job["colours"], total, w, h, fps))
             else:
                 log(f"{job['key']}: a resumable finish starts from noise alone, not from the 3D's colours")
         clips, start, prev, heads = [], 0, None, []
@@ -1068,8 +1081,9 @@ class WanFinish:
         full = np.concatenate(clips, axis=0)
         for at, painted in heads:        # kept frames come back near what they were given, not equal: a cut on one
             full[at:at + ov] = crossfade(full[at:at + ov], painted)   # frame still showed (20x a frame's change)
+        full = full[lead:lead + want]
         write_video(full, out, fps, crf=c.get("crf", 10))
-        info = {"frames": int(full.shape[0]), "segments": segs, "fps": fps, "width": w, "height": h,
+        info = {"frames": int(full.shape[0]), "pre_roll": lead, "segments": segs, "fps": fps, "width": w, "height": h,
                 "seed": seed_for(job["key"]), "refs": len(refs)}
         if refs and held["sheets"] is not None:
             info["ref_conditioning_scale"] = still_scales(held["sheets"], len(refs), float(held["guide"])) \

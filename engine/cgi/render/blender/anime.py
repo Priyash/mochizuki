@@ -459,7 +459,7 @@ def figure(kit: props.Kit, c: dict, frames: int):
         j["knee_R"],
         j["ankle_R"],
     ]
-    lr = [r(0.24, 0.17), r(0.155), r(0.15), r(0.125), r(0.155), r(0.15), r(0.125)] if kid else \
+    lr = [r(0.22, 0.13), r(0.13), r(0.15), r(0.125), r(0.13), r(0.15), r(0.125)] if kid else \
         [r(0.28, 0.2), r(0.23), r(0.17), r(0.13), r(0.23), r(0.17), r(0.13)]
     if lk.get("robe") and fig["posture"] in ("standing", "walking"):     # a formal kimono: one straight fall of cloth
         floor_z = j["ankle_L"].z + 0.05 * H
