@@ -174,7 +174,9 @@ def line_width(obj_loc, cam_loc, vfov: float, res_y: int, px: float) -> float:
 
 
 def world(rig: dict, blackout: bool = False) -> None:
-    """The background the camera sees, and a dimmer version of it that lights the set."""
+    """The background the camera sees, and a dimmer version of it that lights the set; the rig's `ambient` lights it
+    instead when given, as what is in shade takes the ambient light's hue (chapter 1's stone and rice came out violet
+    under the deep indigo sky, and the finish painted them so)."""
     w = bpy.data.worlds.new("sky")
     bpy.context.scene.world = w
     w.use_nodes = True
@@ -185,7 +187,7 @@ def world(rig: dict, blackout: bool = False) -> None:
     seen = nodes.new("ShaderNodeBackground")
     _socket(seen.inputs, "Color").default_value = _rgba(col)
     lit = nodes.new("ShaderNodeBackground")
-    _socket(lit.inputs, "Color").default_value = _rgba(col)
+    _socket(lit.inputs, "Color").default_value = _rgba(col if blackout else rig.get("ambient", col))
     _socket(lit.inputs, "Strength").default_value = 0.35
     lp = nodes.new("ShaderNodeLightPath")
     mix = nodes.new("ShaderNodeMixShader")
