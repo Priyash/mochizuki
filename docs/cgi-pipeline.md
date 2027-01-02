@@ -136,6 +136,8 @@ character everywhere:
   combed-back strands into a bun with a hairpin.
 * **Small movements of the face** (`acting/retarget.micro`): held-back grief trembles in the lips and brows, and light
   moves in wet eyes. The beats decide when; a light heart does not tremble.
+* **What hangs follows late** (`staging/swing.py`): the ends of the hair, the apron and the jacket's skirt are each on a
+  damped spring, so they start after the body, run past it, settle, and stir a little in the night air.
 * **The front of the clothes** (`look.front`): `crossed` is a work kimono, her left side over her right, with a white
   under-collar at the throat; `open` is a jacket hanging open over a top with a crossed collar (`look.inner` its
   colour), and no sash. Laid on the jacket, they bend with it. Without one the jacket is a bare tube, and a finish

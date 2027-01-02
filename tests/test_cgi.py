@@ -542,6 +542,38 @@ def test_a_kimono_is_crossed_left_over_right_and_an_open_jacket_has_no_sash(tmp_
 
 
 @pytest.mark.skipif(not BPY, reason="set MOCHI_BPY_PYTHON to a Python with the bpy module to run real Blender")
+def test_hair_swings_from_the_head_and_its_roots_stay(tmp_path):
+    """A head that turns leaves the ends of its hair behind for a moment (staging/swing.py), not their roots."""
+    render_dir = Path(rnd.__file__).parent
+    sk = figure.skeleton(1.2, 7, "standing", arms="front")
+    yaw = [0.0] * 8 + [0.1 * k for k in range(8)] + [0.8] * 32
+    script = tmp_path / "swing.py"
+    script.write_text(textwrap.dedent(f'''
+        import json, sys
+        sys.path.insert(0, {str(render_dir)!r})
+        import bpy
+        from blender import anime, props
+        anime.figure(props.Kit({{}}), {{"name": "t", "look": {{"age": 7, "hair_style": "bob", "front": "open"}},
+                                       "figure": {json.dumps(sk)}, "face": {{"head.yaw": {yaw}}},
+                                       "colour": [0.25, 0.3, 0.5], "hair": [0.1, 0.08, 0.09]}}, {len(yaw)})
+        ob = bpy.data.objects["t.back5"]
+        rest = [v.co.copy() for v in ob.data.vertices]
+        top, tip = max(rest, key=lambda v: v.z), min(rest, key=lambda v: v.z)
+        out = []
+        for f in range(1, {len(yaw)} + 1):
+            bpy.context.scene.frame_set(f)
+            me = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
+            out.append([(me.vertices[rest.index(p)].co - p).length for p in (top, tip)])
+        print("RESULT" + json.dumps({{"far": out, "jacket": bool(bpy.data.objects["t.jacket"].data.shape_keys)}}))
+    '''))
+    run = subprocess.run([BPY, str(script)], capture_output=True, text=True, check=True)
+    got = json.loads(next(ln for ln in run.stdout.splitlines() if ln.startswith("RESULT"))[len("RESULT"):])
+    roots, ends = zip(*got["far"])
+    assert max(roots) < 1e-6 and max(ends) > 0.02 * sk["H"] and got["jacket"]
+    assert max(ends[40:]) < 0.5 * max(ends)                                    # and it settles
+
+
+@pytest.mark.skipif(not BPY, reason="set MOCHI_BPY_PYTHON to a Python with the bpy module to run real Blender")
 def test_guides_render_sharp_on_black_and_put_the_scene_back(tmp_path):
     blender_dir = Path(rnd.__file__).parent / "blender"
     script = tmp_path / "guides.py"

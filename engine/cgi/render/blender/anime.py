@@ -31,6 +31,7 @@ from .keys import ch, key_curve, mix
 _staging = props.staging
 hands = _staging("hands")
 body = _staging("body")
+swing = _staging("swing")
 
 SKIN = {"child": [1.0, 0.84, 0.74], "adult": [1.0, 0.83, 0.73], "old": [0.95, 0.8, 0.71]}
 WHITE = [0.97, 0.97, 0.99]
@@ -549,11 +550,63 @@ def figure(kit: props.Kit, c: dict, frames: int):
     face = c.get("face", {})
     look = list(zip(*(ch(face, f"head.{k}", frames) for k in ("pitch", "yaw", "roll"))))
     home = {s: hands.at_rest(fig, s) for s in ("L", "R")}
-    rig.play([body.deltas(was, *_now(c, f, home, look)) for f in range(max(1, frames))])
+    moves = [body.deltas(was, *_now(c, f, home, look)) for f in range(max(1, frames))]
+    rig.play(moves)
+    _swing(name, root, head_ob, moves, Vector(hc), j, H, bpy.context.scene.render.fps, radii[2])
     for ob in root.children_recursive:                    # lit and shadowed by the set, but casting no shadow:
         if ob.type == "MESH":                             # a toon face shadowing itself turns to grain
             ob.visible_shadow = False
     return root
+
+
+def _bends(ob, weights: list[float], lags: list, frame0: int = 1) -> None:
+    """Two shape keys that carry `ob`'s points sideways and forward by their weights, keyed by `lags` (metres)."""
+    if not ob.data.shape_keys:
+        ob.shape_key_add(name="Basis", from_mix=False)
+    unit = 0.1
+    for i, axis in enumerate(("x", "y")):
+        kb = ob.shape_key_add(name=f"swing.{axis}", from_mix=False)
+        kb.slider_min, kb.slider_max = -10.0, 10.0
+        for v, w in zip(kb.data, weights):
+            v.co[i] += w * unit
+        key_curve(kb, "value", [x[i] / unit for x in lags], frame0=frame0, step_tol=1e-3)
+
+
+def _swing(name: str, root, head_ob, moves: list[dict], centre: Vector, j: dict, H: float, fps: int, waist) -> None:
+    """What hangs follows late (staging/swing.py): each lock of hair from the head, the apron and the skirt of the
+    jacket from the hips."""
+    if len(moves) < 3:                                       # a still: everything hangs at rest
+        return
+    for n, ob in enumerate(sorted((o for o in head_ob.children if o.type == "MESH"), key=lambda o: o.name)):
+        part = ob.name.split(".")[-1]
+        if not part.startswith(("bang", "side", "back")):
+            continue
+        zs = [v.co.z for v in ob.data.vertices]
+        top, tip = max(zs), min(zs)
+        end = [v.co for v in ob.data.vertices if v.co.z < tip + 0.08 * (top - tip)]
+        at = sum(end, Vector()) / len(end)
+        loose = 0.35 if part.startswith("bang") else 1.0       # a fringe lies on the brow and is short
+        out = Vector((at.x, at.y, 0.0)).normalized()
+        path = swing.carried(moves, "head", centre + at)
+        lags = swing.lag(path, fps, swing.HAIR, H, phase=0.7 * n, quick=1.0 + 0.06 * math.sin(2.4 * n))
+        lags = swing.kept_out(swing.within(moves, "head", lags), out)
+        _bends(ob, [loose * swing.drop_weight(v.co.z, top - 0.25 * (top - tip), tip) for v in ob.data.vertices], lags)
+    for part, kind, loose in (("apron", swing.APRON, 1.0), ("jacket", swing.SKIRT, 1.0), ("inner", swing.SKIRT, 1.0),
+                              ("band.L", swing.SKIRT, 1.0), ("band.R", swing.SKIRT, 1.0)):
+        ob = bpy.data.objects.get(f"{name}.{part}")
+        if ob is None:
+            continue
+        held = j["waist"].z - 0.06 * H                         # where the sash ties it
+        below = [v.co for v in ob.data.vertices if v.co.z < held and abs(v.co.x) < waist[0] * 1.5]
+        if not below:
+            continue
+        low = min(v.z for v in below)
+        path = swing.carried(moves, "hips", (0.0, j["waist"].y - waist[1], low))
+        lags = swing.within(moves, "hips", swing.lag(path, fps, kind, H, phase=1.9))
+        if part == "apron":                                    # it lies against her front
+            lags = swing.kept_out(lags, (0.0, -1.0, 0.0))
+        _bends(ob, [loose * swing.drop_weight(v.co.z, held, low) if abs(v.co.x) < waist[0] * 1.5 else 0.0
+                    for v in ob.data.vertices], lags)
 
 
 def _forearm_share(sleeve: float, upper: float, fore: float) -> float:
