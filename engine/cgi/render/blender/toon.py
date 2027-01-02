@@ -69,11 +69,14 @@ def toon(name: str, base, toon_cfg: dict, emission: float = 0.0, texture: str = 
     s2r = nodes.new("ShaderNodeShaderToRGB")
     links.new(_socket(diff.outputs, "BSDF"), _socket(s2r.inputs, "Shader"))
     ramp = nodes.new("ShaderNodeValToRGB")
-    ramp.color_ramp.interpolation = "CONSTANT"
+    skin = name.endswith(".skin")
+    # a face turns softly into its shade, and the shade is warm: a hard blue band across it was a mask (1-09)
+    ramp.color_ramp.interpolation = "EASE" if skin else "CONSTANT"
     bands = toon_cfg.get("bands", [0.42, 0.78])
     mid = float(toon_cfg.get("mid", 0.86))
     els = ramp.color_ramp.elements
-    els[0].position, els[0].color = 0.0, _rgba(toon_cfg.get("shadow_tint", [0.55, 0.55, 0.75]))
+    els[0].position, els[0].color = 0.0, _rgba(toon_cfg.get("skin_shadow", [0.74, 0.6, 0.6]) if skin else
+                                                  toon_cfg.get("shadow_tint", [0.55, 0.55, 0.75]))
     els[1].position, els[1].color = bands[0], (mid, mid, mid, 1)
     top = els.new(bands[1])
     top.color = (1, 1, 1, 1)
@@ -87,7 +90,7 @@ def toon(name: str, base, toon_cfg: dict, emission: float = 0.0, texture: str = 
     div, a3, b3, hue = _mix(nodes, "DIVIDE")
     links.new(_socket(s2r.outputs, "Color"), a3)
     links.new(_socket(lum.outputs, "Val"), b3)
-    tint, a4, b4, tinted = _mix(nodes, "MIX", float(toon_cfg.get("light_colour", 0.55)))
+    tint, a4, b4, tinted = _mix(nodes, "MIX", float(toon_cfg.get("light_colour", 0.55)) * (0.5 if skin else 1.0))
     a4.default_value = (1, 1, 1, 1)
     links.new(hue, b4)
     mul2, a5, b5, res5 = _mix(nodes, "MULTIPLY")
@@ -121,7 +124,7 @@ def _pattern(nodes, links, kind: str, base, base_out):
     links.new(_socket(tc.outputs, "Object"), _socket(mp.inputs, "Vector"))
     ramp = nodes.new("ShaderNodeValToRGB")
     ramp.color_ramp.interpolation = "CONSTANT"
-    dark = [x * 0.8 for x in base]
+    dark = [x * (0.86 if kind == "moon" else 0.8) for x in base]
     ramp.color_ramp.elements[0].color = _rgba(base)
     ramp.color_ramp.elements[1].position = 0.55
     ramp.color_ramp.elements[1].color = _rgba(dark)
@@ -135,7 +138,7 @@ def _pattern(nodes, links, kind: str, base, base_out):
         links.new(_socket(wave.outputs, "Fac"), _socket(ramp.inputs, "Fac"))
     else:
         noise = nodes.new("ShaderNodeTexNoise")
-        _socket(noise.inputs, "Scale").default_value = 6.0 if kind == "stone" else 2.0
+        _socket(noise.inputs, "Scale").default_value = {"stone": 6.0, "moon": 0.42}.get(kind, 2.0)
         links.new(_socket(mp.outputs, "Vector"), _socket(noise.inputs, "Vector"))
         links.new(_socket(noise.outputs, "Fac"), _socket(ramp.inputs, "Fac"))
     return _socket(ramp.outputs, "Color")

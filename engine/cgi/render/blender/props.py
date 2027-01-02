@@ -34,7 +34,8 @@ dough = staging("dough")
 COLOURS = {
     "stone": [0.42, 0.42, 0.44], "wood": [0.36, 0.22, 0.12], "dark_wood": [0.16, 0.1, 0.07],
     "rice": [0.95, 0.94, 0.9], "glaze": [0.07, 0.08, 0.14],
-    "bowl_cream": [0.66, 0.58, 0.44], "bowl_brown": [0.27, 0.11, 0.05], "gold": [1.0, 0.74, 0.24],
+    "bowl_cream": [0.66, 0.58, 0.44], "bowl_brown": [0.27, 0.11, 0.05],
+    "foam": [0.17, 0.23, 0.33], "sea_deep": [0.012, 0.028, 0.07], "gold": [1.0, 0.74, 0.24],
     "paper": [1.0, 0.62, 0.3], "lacquer": [0.32, 0.05, 0.04], "indigo": [0.16, 0.2, 0.44],
     "tatami": [0.62, 0.6, 0.38], "snow": [0.88, 0.92, 1.0], "ground": [0.3, 0.32, 0.25],
     "sea": [0.02, 0.05, 0.12], "moon": [1.0, 0.95, 0.82], "ash": [0.12, 0.11, 0.1], "ember": [1.0, 0.42, 0.12],
@@ -330,8 +331,9 @@ def sea(kit: Kit, size: float = 400, **_):
 
 def moon(kit: Kit, radius: float = 3.0, **_):
     bm = bmesh.new()
-    bmesh.ops.create_circle(bm, cap_ends=True, radius=radius, segments=48)
-    ob = _obj("moon", bm, [kit.mat("moon", emission=3.0)], smooth=False)
+    bmesh.ops.create_circle(bm, cap_ends=True, radius=radius, segments=96)
+    # its own soft yellow and its grey seas: at three times the brightness it was a hole in the sky, pure white
+    ob = _obj("moon", bm, [kit.mat("moon", emission=1.05, texture="moon")], smooth=False)
     ob.visible_shadow = False
     ob.rotation_euler = (math.pi / 2, 0, 0)
     return ob
@@ -507,20 +509,20 @@ def pine(kit: Kit, height: float = 7.0, lean: float = 14.0, pads: int = 7, seed:
     for _ in range(pads):
         tips.append(pts[rng.randint(2, 4)] + Vector((rng.uniform(-1, 1) * height * 0.24, rng.uniform(-0.5, 0.5),
                                                      rng.uniform(-0.1, 0.25) * height * 0.3)))
-        _between(bm, pts[min(4, max(2, rng.randint(2, 4)))], tips[-1], 0.012 * height, 0.006 * height, segments=6)
+        _between(bm, pts[min(4, max(2, rng.randint(2, 4)))], tips[-1], 0.007 * height, 0.003 * height, segments=6)
     trunk = _obj("pines", bm, [kit.mat("bark")])
     needles = bmesh.new()                            # each branch ends in a cloud of needles: many small tufts,
     for at in tips:                                  # their spikes upwards. Three smooth discs on a bare branch
         r = height * rng.uniform(0.09, 0.13)         # were straw umbrellas to the finish (1-11, 12 Dec)
-        for _ in range(18):
+        for _ in range(30):
             a, d = rng.uniform(0, math.tau), math.sqrt(rng.random())
             c = at + Vector((math.cos(a) * d * r * 1.7, math.sin(a) * d * r * 1.25,
                              (1 - d * d) * r * 0.55 + rng.uniform(-0.12, 0.12) * r))
             size = r * rng.uniform(0.3, 0.46)
-            for _ in range(6):
+            for _ in range(11):
                 b, up = rng.uniform(0, math.tau), rng.uniform(0.15, 1.0)
                 out = Vector((math.cos(b) * (1 - 0.6 * up), math.sin(b) * (1 - 0.6 * up), up)).normalized()
-                bmesh.ops.create_cone(needles, cap_ends=True, cap_tris=True, segments=4, radius1=size * 0.3,
+                bmesh.ops.create_cone(needles, cap_ends=True, cap_tris=True, segments=4, radius1=size * 0.13,
                                       radius2=0.0, depth=size * 1.5, matrix=Matrix.Translation(c + out * size * 0.6)
                                       @ Vector((0, 0, 1)).rotation_difference(out).to_matrix().to_4x4())
     if snow:
@@ -562,9 +564,9 @@ def ridge(kit: Kit, width: float = 600.0, height: float = 14.0, peaks: int = 9, 
     return ob
 
 
-def islet(kit: Kit, size: float = 6.0, seed: int = 4, **_):
+def islet(kit: Kit, size: float = 6.0, seed: int = 4, towards=(0.35, -0.94), **_):
     """A small rock island in the bay, steep-sided and flat-topped (as Mitsukejima stands off the Noto coast),
-    a pine on its top."""
+    a pine on its top. towards: which way the shore it is seen from lies."""
     rng = random.Random(seed)
     bm = bmesh.new()
     bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1.0)
@@ -572,8 +574,32 @@ def islet(kit: Kit, size: float = 6.0, seed: int = 4, **_):
         x, y, z = vert.co
         jag = 1.0 + rng.uniform(-0.12, 0.12)
         top = 0.9 if z > 0.55 else 1.0                 # flat-topped
-        vert.co = Vector((x * size * 0.45 * jag, y * size * 0.3 * jag, max(-0.2, z) * size * top))
+        foot = 1.0 + 0.12 * max(0.0, 1.0 - max(0.0, z) / 0.3)             # a few boulders about its foot
+        vert.co = Vector((x * size * 0.45 * jag * foot, y * size * 0.3 * jag * foot, max(-0.2, z) * size * top))
     rock = _obj("islet", bm, [kit.mat("rock", texture="stone")], smooth=False)
+    # Where it stands in the water. Seen from a porch a few metres up the sea lies nearly edge on, so its own dark
+    # reflection runs far towards the shore, in bands the ripples break, and the surf is a pale line about its foot.
+    # Without them it was a grey bell hanging over the sea (1-04, 1-06), and a finish painted it so.
+    to = Vector((towards[0], towards[1], 0.0)).normalized()
+    across = Vector((-to.y, to.x, 0.0))
+
+    def water(part: str, mat: str, strips: list) -> None:
+        flat = bmesh.new()
+        for near, far, half, lift in strips:
+            edge = ((near, -1), (near, 1), (far, 1), (far, -1))
+            flat.faces.new([flat.verts.new(to * d + across * (s * half * rng.uniform(0.94, 1.06))
+                                           + Vector((0, 0, lift))) for d, s in edge])
+        ob = _obj(part, flat, [kit.mat(mat, rim=False)], smooth=False)
+        ob.parent = rock
+        ob["no_ink"] = True
+    wide = size * 0.5
+    bands, d = [], 0.0
+    for i in range(9):                                      # bands of it, thinner and wider apart as they go
+        deep = size * (1.3 - 0.1 * i)
+        bands.append((d, d + deep, wide * (1.0 - 0.07 * i), 0.05))
+        d += deep + size * 0.09 * i
+    water("islet.shade", "sea_deep", bands)
+    water("islet.foam", "foam", [(size * 0.25, size * 0.6, wide * 1.12, 0.1)])
     tree = pine(kit, height=size * 0.55, lean=20.0, pads=3, seed=seed + 1)
     tree.name = "islet.pine"
     tree.location = (0, 0, size * 0.85)
